@@ -519,6 +519,11 @@ final class GoogleAuthService
         $existingByGoogle = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if ($existingByGoogle) {
+            // Check account status before modifying credential data.
+            // Suspended or inactive accounts must not have their password cleared.
+            if ($existingByGoogle['status'] !== 'active') {
+                return [false, 'Your account is currently inactive or suspended. Please contact support.'];
+            }
             // A retained local password from before linking hardening existed must be
             // removed: it may have been chosen by whoever pre-registered the address.
             $hadRetainedPassword = !empty($existingByGoogle['password_hash']);
@@ -555,6 +560,14 @@ final class GoogleAuthService
                     ':avatar' => $avatarUrl,
                     ':id'     => $existingByGoogle['id'],
                 ]);
+            }
+
+            // If the account had a retained local password, remove it and queue a
+            // one-time notification to the mailbox owner. This must be done after
+            // the database change has succeeded so the notification reflects the
+            // current state.
+            if ($hadRetainedPassword) {
+                self::notifyPasswordRemoved((string)$existingByGoogle['email'], (string)$existingByGoogle['first_name']);
             }
 
             // Re-fetch clean user row
@@ -701,5 +714,42 @@ final class GoogleAuthService
         // register with email/password first, then link Google after Google
         // proves ownership of the exact, verified email address.
         return [false, 'No ShopWise customer account matches this verified Google email. Please register with email and password first.'];
+    }
+
+    /**
+     * Notify the mailbox owner that the local password was removed because
+     * Google sign-in was linked/used. Queued (sent by the email cron).
+     * Sent only once per account, after the database change has succeeded.
+     * Avoids sending sensitive information in the notification.
+     */
+    private static function notifyPasswordRemoved(string $email, string $firstName): void
+    {
+        $name = trim($firstName) !== '' ? $firstName : 'there';
+        $subject = 'Your ShopWise password was removed';
+        $text = (
+            "Hello {$name},\n\n" .
+            "Google sign-in was used for your ShopWise account ({$email}). " .
+            "For your security, the account's existing password has been removed, " .
+            "so only Google sign-in (or a new password you set) can access the account.\n\n" .
+            "If this was not you, contact support immediately. " .
+            "You can set a new password from your account page or the forgot-password link.\n\n" .
+            "ShopWise Kenya"
+        );
+        $html = (
+            '<p>Hello ' . htmlspecialchars($name, ENT_QUOTES, 'UTF-8') . ',</p>' .
+            '<p>Google sign-in was used for your ShopWise account (' .
+            htmlspecialchars($email, ENT_QUOTES, 'UTF-8') . '). For your security, the account\'s ' .
+            'existing password has been removed, so only Google sign-in (or a new password you set) ' .
+            'can access the account.</p>' .
+            '<p>If this was not you, contact support immediately. You can set a new password from ' .
+            'your account page or the forgot-password link.</p>' .
+            '<p>ShopWise Kenya</p>'
+        );
+        try {
+            MailerService::queue($email, $subject, $html, $text);
+        } catch (\Throwable $e) {
+            // Notification failure must never break sign-in; the password removal
+            // and audit log have already been committed.
+        }
     }
 }

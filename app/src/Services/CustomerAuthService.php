@@ -260,23 +260,8 @@ final class CustomerAuthService
             'phone' => $normalizedPhone,
         ], $ip);
 
-        // Auto-login customer
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            session_regenerate_id(true);
-        }
-        $_SESSION[self::SESSION_KEY] = [
-            'id'                => $newUserId,
-            'role'              => 'customer',
-            'first_name'        => $firstName,
-            'last_name'         => $lastName,
-            'email'             => $email,
-            'phone'             => $normalizedPhone,
-            'status'            => 'active',
-            'email_verified_at' => null,
-            'auth_time'         => time(),
-        ];
-
         // Merge guest cart if available
+        $guestToken = $_COOKIE[CartService::COOKIE_NAME] ?? null;
         $guestToken = $_COOKIE[CartService::COOKIE_NAME] ?? null;
         if (!empty($guestToken) && is_string($guestToken)) {
             $cartService = new CartService($pdo);
@@ -473,17 +458,28 @@ final class CustomerAuthService
 
         $genericMessage = 'If your email is registered and unverified, a verification link has been sent.';
 
-        // Uniform per-address rate limit, checked before any account lookup so
-        // every address state trips it at exactly the same point.
+        // Uniform per-address rate limit, enforced atomically so concurrent requests
+        // cannot exceed the allowed count. Uses a dedicated tracker table with
+        // INSERT ... ON DUPLICATE KEY UPDATE for safe cross-worker coordination.
+        // The hour bucket isolates rate windows; the count accumulates across
+        // attempts for the same identifier+hour.
         $rateIdent = 'verify_resend:' . $email;
-        $rateStmt = $pdo->prepare("
-            SELECT COUNT(*) FROM login_attempts
-            WHERE identifier = :ident AND attempted_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR)
+        $hourBucket = date('Y-m-d H', time());
+
+        $tlStmt = $pdo->prepare("
+            INSERT INTO rate_limit_tracker (identifier, hour_bucket, count)
+            VALUES (:ident, :hour, 1)
+            ON DUPLICATE KEY UPDATE count = count + 1, updated_at = NOW()
         ");
-        $rateStmt->execute([':ident' => $rateIdent]);
-        if ((int)$rateStmt->fetchColumn() >= 3) {
+        $tlStmt->execute([':ident' => $rateIdent, ':hour' => $hourBucket]);
+        $tlStmt = $pdo->prepare("SELECT count FROM rate_limit_tracker WHERE identifier = :ident AND hour_bucket = :hour");
+        $tlStmt->execute([':ident' => $rateIdent, ':hour' => $hourBucket]);
+        $rateCount = (int)$tlStmt->fetchColumn();
+        if ($rateCount > 3) {
             return [false, 'Too many verification emails requested. Please wait an hour before trying again.'];
         }
+
+        // Also log the attempt in login_attempts for cross-identifier IP protection
         $pdo->prepare("
             INSERT INTO login_attempts (identifier, ip, success, attempted_at)
             VALUES (:ident, :ip, 1, NOW())
