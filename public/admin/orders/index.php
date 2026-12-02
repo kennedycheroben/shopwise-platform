@@ -8,6 +8,8 @@ use App\Services\AdminAuthService;
 
 Permissions::require('orders.view');
 $currentUser = AdminAuthService::user();
+$canInvoice = Permissions::can('orders.invoice');
+$canPackingSlip = Permissions::can('orders.packing_slip');
 
 // Filters & Pagination
 $filters = [
@@ -343,16 +345,20 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                                                         <i class="bi bi-eye me-2 text-primary"></i> View Order
                                                     </a>
                                                 </li>
+                                                <?php if ($canInvoice): ?>
                                                 <li>
                                                     <a class="dropdown-item" href="<?= e(url('admin/orders/invoice.php?id=' . $order['id'])) ?>" target="_blank">
                                                         <i class="bi bi-receipt me-2 text-secondary"></i> Invoice
                                                     </a>
                                                 </li>
+                                                <?php endif; ?>
+                                                <?php if ($canPackingSlip): ?>
                                                 <li>
                                                     <a class="dropdown-item" href="<?= e(url('admin/orders/packing-slip.php?id=' . $order['id'])) ?>" target="_blank">
                                                         <i class="bi bi-box-seam me-2 text-secondary"></i> Packing Slip
                                                     </a>
                                                 </li>
+                                                <?php endif; ?>
                                             </ul>
                                         </div>
                                     </td>

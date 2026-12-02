@@ -349,8 +349,8 @@ $router->get('/cart/mini', function () use ($cartService) {
     $html = ob_get_clean();
 
     send_json_response([
-        'item_count'  => (int)($cart['item_count'] ?? 0),
-        'items_count' => (int)($cart['item_count'] ?? 0),
+        'item_count'  => (int)($cart['items_count'] ?? 0),
+        'items_count' => (int)($cart['items_count'] ?? 0),
         'subtotal'    => (float)($cart['subtotal'] ?? 0.0),
         'html'        => $html,
     ]);
@@ -365,7 +365,7 @@ $router->post('/cart/add', function () use ($cartService) {
             send_json_response(['success' => false, 'message' => 'Security token invalid or expired. Please refresh the page.'], 403);
         }
         flash_set('error', 'Security token invalid or expired. Please refresh the page.');
-        redirect($_SERVER['HTTP_REFERER'] ?? 'cart');
+        redirect('cart');
     }
 
     // Client sends ONLY variant_id and quantity
@@ -1509,13 +1509,20 @@ $router->get('/account/orders/{order_number}', function (array $params) use ($ca
     $customer = CustomerAuthService::requireLogin('/account/orders');
     $orderNumber = trim($params['order_number'] ?? '');
 
-    $order = AccountService::getOrderDetails((int)$customer['id'], $orderNumber);
-    if (!$order) {
+    $details = AccountService::getOrderDetails((int)$customer['id'], $orderNumber);
+    if (!$details) {
         http_response_code(404);
         $cart = $cartService->getCartDetails();
         include dirname(__DIR__) . '/app/views/store/404.php';
         return;
     }
+
+    // Flatten the service payload into the shape the account view renders.
+    $order = array_merge($details['order'], [
+        'items'    => $details['items'],
+        'timeline' => $details['history'],
+        'payment'  => $details['payment'],
+    ]);
 
     $cart = $cartService->getCartDetails();
     $addresses = AccountService::getAddresses((int)$customer['id']);

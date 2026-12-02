@@ -19,10 +19,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $newPassword = $_POST['new_password'] ?? '';
             $confirmPassword = $_POST['password_confirmation'] ?? '';
 
-            if ($newPassword === '' || strlen($newPassword) < 8) {
-                $error = 'Your new password must be at least 8 characters long.';
+            if ($newPassword === '') {
+                $error = 'Please enter a new password.';
             } elseif ($newPassword !== $confirmPassword) {
                 $error = 'The new password and confirmation do not match.';
+            } elseif (($policyError = \App\Services\CustomerAuthService::validatePasswordPolicy($newPassword, (string)$adminUser['email'])) !== null) {
+                $error = $policyError;
             } else {
                 $q = $pdo->prepare('SELECT password_hash FROM users WHERE id = :id');
                 $q->execute([':id' => $adminUser['id']]);
@@ -36,6 +38,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':hash' => password_hash($newPassword, PASSWORD_DEFAULT),
                         ':id' => $adminUser['id'],
                     ]);
+                    // Keep the session snapshot in sync so guard.php does not
+                    // immediately invalidate the session we just updated.
+                    $_SESSION['admin_user']['password_changed_at'] = $pdo->query(
+                        'SELECT password_changed_at FROM users WHERE id = ' . (int)$adminUser['id']
+                    )->fetchColumn();
                     flash_set('success', 'Your password has been changed successfully.');
                     redirect('admin/profile.php');
                 }

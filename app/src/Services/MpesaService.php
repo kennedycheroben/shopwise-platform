@@ -444,6 +444,44 @@ final class MpesaService
             ];
         }
 
+        $pdo = Database::getInstance();
+
+        // Idempotency guard: never send a second STK prompt for an order that
+        // already has an in-flight M-Pesa request (double click / retried form).
+        $orderState = $pdo->prepare("SELECT status FROM orders WHERE id = :id LIMIT 1");
+        $orderState->execute([':id' => $orderId]);
+        $orderStatus = $orderState->fetchColumn();
+        if ($orderStatus === false) {
+            return ['success' => false, 'message' => 'Order not found.'];
+        }
+        if ((string)$orderStatus !== 'pending_payment') {
+            return [
+                'success' => false,
+                'message' => 'This order is no longer awaiting payment.',
+            ];
+        }
+
+        $pendingStmt = $pdo->prepare("
+            SELECT id, checkout_request_id, merchant_request_id
+            FROM payments
+            WHERE order_id = :oid
+              AND status IN ('initiated', 'pending', 'pending_verification')
+              AND checkout_request_id IS NOT NULL
+            ORDER BY id DESC
+            LIMIT 1
+        ");
+        $pendingStmt->execute([':oid' => $orderId]);
+        $pendingPayment = $pendingStmt->fetch(PDO::FETCH_ASSOC);
+        if ($pendingPayment) {
+            return [
+                'success'             => true,
+                'duplicate'           => true,
+                'checkout_request_id' => (string)$pendingPayment['checkout_request_id'],
+                'merchant_request_id' => (string)($pendingPayment['merchant_request_id'] ?? ''),
+                'message'             => 'An M-Pesa prompt is already pending for this order. Check your phone or the payment page.',
+            ];
+        }
+
         $cfg = self::getConfig();
         $shortcode = trim((string)$cfg['shortcode']);
         $passkey = trim((string)$cfg['passkey']);

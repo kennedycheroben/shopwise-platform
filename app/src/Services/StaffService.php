@@ -282,7 +282,12 @@ final class StaffService
         if (isset($data['roles']) && is_array($data['roles'])) {
             $requestedRoles = $data['roles'];
         } elseif (isset($data['role'])) {
-            $requestedRoles = is_array($data['role']) ? $data['role'] : [$data['role']];
+            // The admin edit form exposes a single primary-role select. Changing the
+            // primary role must not silently collapse a user's other roles: keep the
+            // existing secondary roles and swap only the primary.
+            $singleRole = is_array($data['role']) ? $data['role'] : [$data['role']];
+            $secondaryRoles = array_values(array_diff($user['roles'], [$user['role']]));
+            $requestedRoles = array_merge($singleRole, $secondaryRoles);
         } else {
             $requestedRoles = $user['roles'];
         }
@@ -341,7 +346,7 @@ final class StaffService
 
             $uStmt = $pdo->prepare("
                 UPDATE users 
-                SET first_name = :fn, last_name = :ln, role = :role, password_changed_at = NOW()
+                SET first_name = :fn, last_name = :ln, role = :role
                 WHERE id = :id
             ");
             $uStmt->execute([
@@ -426,7 +431,7 @@ final class StaffService
                 }
             }
 
-            $stmt = $pdo->prepare("UPDATE users SET status = :status, password_changed_at = NOW() WHERE id = :id");
+            $stmt = $pdo->prepare("UPDATE users SET status = :status WHERE id = :id");
             $stmt->execute([':status' => $targetStatus, ':id' => $id]);
 
             AuditLogger::log($actorId, 'staff_toggle_status', 'user', $id, [

@@ -398,6 +398,7 @@ class CartService
                 $clearCouponStmt = $this->pdo->prepare("UPDATE carts SET coupon_code = NULL, updated_at = NOW() WHERE id = ?");
                 $clearCouponStmt->execute([$cartId]);
                 $this->cartRecord['coupon_code'] = null;
+                $couponCode = null;
             }
         }
 
@@ -408,6 +409,7 @@ class CartService
             'items_count'     => $totalItemsCount,
             'distinct_count'  => count($items),
             'subtotal'        => $subtotal,
+            'coupon_code'     => $couponCode,
             'coupon'          => $couponData,
             'discount'        => $discountAmount,
             'final_subtotal'  => max(0.0, $subtotal - $discountAmount),

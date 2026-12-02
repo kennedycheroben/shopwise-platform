@@ -41,12 +41,14 @@ final class PasswordResetService
         $pdo->prepare('INSERT INTO login_attempts (identifier, ip, success) VALUES (:identifier, :ip, 1)')
             ->execute([':identifier' => $identifier, ':ip' => $ip]);
 
+        $adminRoles = Permissions::ADMIN_ROLES;
+        $rolePlaceholders = implode(', ', array_fill(0, count($adminRoles), '?'));
         $q = $pdo->prepare("
             SELECT id, first_name, email FROM users
-            WHERE email = :email AND status = 'active' AND role IN ('admin', 'staff')
+            WHERE email = ? AND status = 'active' AND role IN ({$rolePlaceholders})
             LIMIT 1
         ");
-        $q->execute([':email' => $email]);
+        $q->execute(array_merge([$email], $adminRoles));
         $user = $q->fetch(PDO::FETCH_ASSOC);
         if (!$user) {
             return;
@@ -80,11 +82,7 @@ final class PasswordResetService
      */
     public static function reset(string $token, string $password): bool
     {
-        if (!preg_match('/^[a-f0-9]{64}$/', $token) || strlen($password) < 8) {
-            return false;
-        }
-
-        if (CustomerAuthService::isPasswordCommon($password)) {
+        if (!preg_match('/^[a-f0-9]{64}$/', $token)) {
             return false;
         }
 
@@ -96,6 +94,16 @@ final class PasswordResetService
             $q->execute([':hash' => $hash]);
             $row = $q->fetch(PDO::FETCH_ASSOC);
             if (!$row) {
+                return false;
+            }
+
+            // Administrators must satisfy the same shared password policy as
+            // customer accounts (>= 10 chars, letter + digit, not common, not
+            // the email local-part). Rejected without consuming the token.
+            $emailStmt = $pdo->prepare('SELECT email FROM users WHERE id = :id');
+            $emailStmt->execute([':id' => $row['user_id']]);
+            $adminEmail = (string)$emailStmt->fetchColumn();
+            if (CustomerAuthService::validatePasswordPolicy($password, $adminEmail) !== null) {
                 return false;
             }
 

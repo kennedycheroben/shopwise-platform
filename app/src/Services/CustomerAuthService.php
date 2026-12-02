@@ -215,7 +215,7 @@ final class CustomerAuthService
             
             MailerService::queue($email, $subject, $bodyHtml, $bodyText);
 
-            return [true, 'An account confirmation link has been sent to your email address. Please check your inbox.'];
+            return [true, 'If this email address is new, your account has been created. We sent a verification link to your email. Please check your inbox.'];
         }
 
         // Create new customer account
@@ -260,30 +260,15 @@ final class CustomerAuthService
             'phone' => $normalizedPhone,
         ], $ip);
 
-        // Auto-login customer
-        if (session_status() === PHP_SESSION_ACTIVE) {
-            session_regenerate_id(true);
-        }
-        $_SESSION[self::SESSION_KEY] = [
-            'id'                => $newUserId,
-            'role'              => 'customer',
-            'first_name'        => $firstName,
-            'last_name'         => $lastName,
-            'email'             => $email,
-            'phone'             => $normalizedPhone,
-            'status'            => 'active',
-            'email_verified_at' => null,
-            'auth_time'         => time(),
-        ];
-
         // Merge guest cart if available
+        $guestToken = $_COOKIE[CartService::COOKIE_NAME] ?? null;
         $guestToken = $_COOKIE[CartService::COOKIE_NAME] ?? null;
         if (!empty($guestToken) && is_string($guestToken)) {
             $cartService = new CartService($pdo);
             $cartService->mergeGuestCart($newUserId, $guestToken);
         }
 
-        return [true, 'Account created successfully! We sent a verification link to your email.'];
+        return [true, 'If this email address is new, your account has been created. We sent a verification link to your email. Please check your inbox.'];
     }
 
     /**
@@ -459,12 +444,46 @@ final class CustomerAuthService
     }
 
     /**
-     * Resend verification email with rate limiting (max 3 per hour)
+     * Resend verification email with rate limiting (max 3 per hour per address).
+     *
+     * Unknown, already-verified and unverified addresses must all return an
+     * identical response, and the rate limit is keyed by the address itself and
+     * enforced before any account lookup, so this endpoint cannot be used as an
+     * account-enumeration oracle.
      */
     public static function resendVerification(string $email, string $ip): array
     {
         $email = self::normalizeEmail($email);
         $pdo = Database::getInstance();
+
+        $genericMessage = 'If your email is registered and unverified, a verification link has been sent.';
+
+        // Uniform per-address rate limit, enforced atomically so concurrent requests
+        // cannot exceed the allowed count. Uses a dedicated tracker table with
+        // INSERT ... ON DUPLICATE KEY UPDATE for safe cross-worker coordination.
+        // The hour bucket isolates rate windows; the count accumulates across
+        // attempts for the same identifier+hour.
+        $rateIdent = 'verify_resend:' . $email;
+        $hourBucket = date('Y-m-d H', time());
+
+        $tlStmt = $pdo->prepare("
+            INSERT INTO rate_limit_tracker (identifier, hour_bucket, count)
+            VALUES (:ident, :hour, 1)
+            ON DUPLICATE KEY UPDATE count = count + 1, updated_at = NOW()
+        ");
+        $tlStmt->execute([':ident' => $rateIdent, ':hour' => $hourBucket]);
+        $tlStmt = $pdo->prepare("SELECT count FROM rate_limit_tracker WHERE identifier = :ident AND hour_bucket = :hour");
+        $tlStmt->execute([':ident' => $rateIdent, ':hour' => $hourBucket]);
+        $rateCount = (int)$tlStmt->fetchColumn();
+        if ($rateCount > 3) {
+            return [false, 'Too many verification emails requested. Please wait an hour before trying again.'];
+        }
+
+        // Also log the attempt in login_attempts for cross-identifier IP protection
+        $pdo->prepare("
+            INSERT INTO login_attempts (identifier, ip, success, attempted_at)
+            VALUES (:ident, :ip, 1, NOW())
+        ")->execute([':ident' => $rateIdent, ':ip' => $ip]);
 
         $stmt = $pdo->prepare("
             SELECT id, first_name, last_name, email, email_verified_at
@@ -475,22 +494,10 @@ final class CustomerAuthService
         $stmt->execute([':email' => $email]);
         $user = $stmt->fetch(PDO::FETCH_ASSOC);
 
-        if (!$user) {
-            return [true, 'If your email is registered and unverified, a verification link has been sent.'];
-        }
-
-        if (!empty($user['email_verified_at'])) {
-            return [false, 'Your email address is already verified.'];
-        }
-
-        // Rate limit: 3 resends per hour per user
-        $rateStmt = $pdo->prepare("
-            SELECT COUNT(*) FROM email_verifications
-            WHERE user_id = :uid AND created_at >= DATE_SUB(NOW(), INTERVAL 1 HOUR)
-        ");
-        $rateStmt->execute([':uid' => $user['id']]);
-        if ((int)$rateStmt->fetchColumn() >= 3) {
-            return [false, 'Too many verification emails requested. Please wait an hour before trying again.'];
+        if (!$user || !empty($user['email_verified_at'])) {
+            // Unknown or already-verified address: identical response to a
+            // successful send, and nothing is queued for either case.
+            return [true, $genericMessage];
         }
 
         // Invalidate previous unused verification tokens
@@ -516,7 +523,7 @@ final class CustomerAuthService
 
         MailerService::queue($email, $subject, $bodyHtml, $bodyText, $user['first_name'] . ' ' . $user['last_name']);
 
-        return [true, 'A new verification link has been sent to your email address.'];
+        return [true, $genericMessage];
     }
 
     /**
@@ -750,7 +757,7 @@ final class CustomerAuthService
     public static function updateProfile(int $userId, array $data, string $ip): array
     {
         $pdo = Database::getInstance();
-        $stmt = $pdo->prepare("SELECT id, first_name, last_name, email, phone FROM users WHERE id = :id AND role = 'customer' LIMIT 1");
+        $stmt = $pdo->prepare("SELECT id, first_name, last_name, email, phone, password_hash FROM users WHERE id = :id AND role = 'customer' LIMIT 1");
         $stmt->execute([':id' => $userId]);
         $current = $stmt->fetch(PDO::FETCH_ASSOC);
 
@@ -789,6 +796,17 @@ final class CustomerAuthService
         $emailChanged = ($email !== $current['email']);
 
         if ($emailChanged) {
+            // Moving the address that receives password-reset links requires
+            // re-authentication with the account password; a session alone is
+            // not enough. Google-only accounts must establish a password first.
+            if (empty($current['password_hash'])) {
+                return [false, 'For your security, set a password for your account before changing your email address.'];
+            }
+            $providedPassword = (string)($data['current_password'] ?? '');
+            if ($providedPassword === '' || !password_verify($providedPassword, (string)$current['password_hash'])) {
+                return [false, 'Your current password is required to change your email address.'];
+            }
+
             // Check if email already used by someone else
             $checkStmt = $pdo->prepare("SELECT id FROM users WHERE email = :email AND id != :id LIMIT 1");
             $checkStmt->execute([':email' => $email, ':id' => $userId]);

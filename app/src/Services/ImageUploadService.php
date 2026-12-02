@@ -15,15 +15,71 @@ class ImageUploadService
     private array $allowedExtensions = ['jpg', 'jpeg', 'png', 'webp'];
     private array $allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
 
-    public function __construct(?string $baseUploadDir = null, int $maxBytes = 5242880, int $maxDimension = 6000) // 5MB, 6000px limit
+    public function __construct(?string $baseUploadDir = null, ?int $maxBytes = null, int $maxDimension = 6000)
     {
+        $config = require dirname(__DIR__, 2) . '/config/config.php';
         if ($baseUploadDir === null) {
-            $config = require dirname(__DIR__, 2) . '/config/config.php';
             $baseUploadDir = $config['uploads']['products_path'] ?? (dirname(__DIR__, 3) . '/public/uploads/products');
+        }
+        if ($maxBytes === null) {
+            // Honour the configurable limit (UPLOAD_MAX_FILE_SIZE_MB) instead of a hardcoded value.
+            $maxBytes = (int)($config['uploads']['max_file_size'] ?? 5242880);
         }
         $this->baseUploadDir = $baseUploadDir;
         $this->maxBytes = $maxBytes;
         $this->maxDimension = $maxDimension;
+    }
+
+    /**
+     * The effective maximum upload size in bytes (from configuration unless overridden).
+     */
+    public function getMaxBytes(): int
+    {
+        return $this->maxBytes;
+    }
+
+    /**
+     * Whether the GD extension required for image processing is available.
+     */
+    public static function isGdAvailable(): bool
+    {
+        return extension_loaded('gd') && function_exists('imagecreatetruecolor');
+    }
+
+    /**
+     * Delete an uploaded image and its generated thumbnail.
+     *
+     * Only paths inside the public uploads directory are ever touched. Deletion is
+     * best-effort because the database has already been committed when this runs.
+     */
+    public static function removeFiles(?string $relativePath): void
+    {
+        if ($relativePath === null || $relativePath === '') {
+            return;
+        }
+
+        $relativePath = str_replace('\\', '/', ltrim($relativePath, '/'));
+        if (!preg_match('#^uploads(?:_test)?/#', $relativePath) || str_contains($relativePath, '..')) {
+            return;
+        }
+
+        $publicDir = str_replace('\\', '/', dirname(__DIR__, 3) . '/public');
+        $mainPath = $publicDir . '/' . $relativePath;
+
+        // Defence in depth: the resolved path must remain inside public/.
+        $normalized = str_replace('\\', '/', $mainPath);
+        if (!str_starts_with($normalized, $publicDir . '/')) {
+            return;
+        }
+
+        if (is_file($mainPath)) {
+            @unlink($mainPath);
+        }
+
+        $thumbPath = preg_replace('/(\.[a-zA-Z0-9]+)$/', '_thumb$1', $mainPath);
+        if ($thumbPath !== null && $thumbPath !== $mainPath && is_file($thumbPath)) {
+            @unlink($thumbPath);
+        }
     }
 
     /**
@@ -51,14 +107,18 @@ class ImageUploadService
             @chmod($absoluteDir, 0755);
         }
 
-        // Verify directory is not world-writable for security
-        $perms = fileperms($absoluteDir);
-        if ($perms !== false && ($perms & 0002)) {
-            @chmod($absoluteDir, 0755);
-            clearstatcache(true, $absoluteDir);
+        // Verify directory is not world-writable for security. POSIX permission
+        // bits are not meaningful on Windows, where fileperms() always reports
+        // broad access, so this check only applies to POSIX filesystems.
+        if (PHP_OS_FAMILY !== 'Windows') {
             $perms = fileperms($absoluteDir);
             if ($perms !== false && ($perms & 0002)) {
-                throw new RuntimeException("Security violation: Upload directory '{$absoluteDir}' is world-writable. Directory must have restrictive 0755 permissions and be owned by the web server user (e.g. www-data or daemon).");
+                @chmod($absoluteDir, 0755);
+                clearstatcache(true, $absoluteDir);
+                $perms = fileperms($absoluteDir);
+                if ($perms !== false && ($perms & 0002)) {
+                    throw new RuntimeException("Security violation: Upload directory '{$absoluteDir}' is world-writable. Directory must have restrictive 0755 permissions and be owned by the web server user (e.g. www-data or daemon).");
+                }
             }
         }
 
@@ -202,13 +262,23 @@ class ImageUploadService
             throw new RuntimeException("Image dimensions ({$origWidth}x{$origHeight}) exceed maximum allowed limit of {$this->maxDimension}x{$this->maxDimension}px.");
         }
 
+        if (!self::isGdAvailable()) {
+            throw new RuntimeException("Image processing is unavailable: the PHP GD extension is not enabled on this server. Enable GD (or ask your host) before uploading product photos.");
+        }
+
         // Load source image into GD
-        $sourceImage = match ($imageType) {
-            IMAGETYPE_JPEG => imagecreatefromjpeg($file['tmp_name']),
-            IMAGETYPE_PNG  => imagecreatefrompng($file['tmp_name']),
-            IMAGETYPE_WEBP => function_exists('imagecreatefromwebp') ? imagecreatefromwebp($file['tmp_name']) : false,
-            default        => false,
+        $decoder = match ($imageType) {
+            IMAGETYPE_JPEG => 'imagecreatefromjpeg',
+            IMAGETYPE_PNG  => 'imagecreatefrompng',
+            IMAGETYPE_WEBP => 'imagecreatefromwebp',
+            default        => null,
         };
+
+        if ($decoder === null || !function_exists($decoder)) {
+            throw new RuntimeException("This server's GD library cannot decode the uploaded image type. Please upload a JPG, PNG, or WebP image.");
+        }
+
+        $sourceImage = $decoder($file['tmp_name']);
 
         if (!$sourceImage) {
             throw new RuntimeException("Failed to decode image data using GD library.");
@@ -227,19 +297,30 @@ class ImageUploadService
         $mainDest = rtrim($absoluteDir, '/') . '/' . $mainFilename;
         $thumbDest = rtrim($absoluteDir, '/') . '/' . $thumbFilename;
 
-        // Re-encode and save main image (strips all EXIF, comments, and embedded scripts)
-        $this->resizeAndSaveImage($sourceImage, $origWidth, $origHeight, $maxWidth, $mainDest, 85, $canWebp);
+        try {
+            // Re-encode and save main image (strips all EXIF, comments, and embedded scripts)
+            $this->resizeAndSaveImage($sourceImage, $origWidth, $origHeight, $maxWidth, $mainDest, 85, $canWebp);
 
-        // Re-encode and save thumbnail
-        $this->resizeAndSaveImage($sourceImage, $origWidth, $origHeight, $thumbWidth, $thumbDest, 80, $canWebp);
+            // Re-encode and save thumbnail
+            $this->resizeAndSaveImage($sourceImage, $origWidth, $origHeight, $thumbWidth, $thumbDest, 80, $canWebp);
 
-        if (PHP_VERSION_ID < 80500) {
-            @imagedestroy($sourceImage);
+            // Safety verification: confirm newly written files contain no PHP tags
+            $this->assertNoExecutablePayload($mainDest);
+            $this->assertNoExecutablePayload($thumbDest);
+        } catch (\Throwable $e) {
+            // Never leave a half-written upload behind if a later step fails.
+            if (is_file($mainDest)) {
+                @unlink($mainDest);
+            }
+            if (is_file($thumbDest)) {
+                @unlink($thumbDest);
+            }
+            throw $e;
+        } finally {
+            if (PHP_VERSION_ID < 80500) {
+                @imagedestroy($sourceImage);
+            }
         }
-
-        // Safety verification: confirm newly written files contain no PHP tags
-        $this->assertNoExecutablePayload($mainDest);
-        $this->assertNoExecutablePayload($thumbDest);
 
         return [
             'filename'   => $mainFilename,

@@ -29,8 +29,8 @@ $itemCount = count($items);
 
 $subtotal = (float)($order['subtotal'] ?? 0);
 $deliveryFee = (float)($order['delivery_fee'] ?? 0);
-$discount = (float)($order['discount_amount'] ?? 0);
-$total = (float)($order['total_amount'] ?? 0);
+$discount = (float)($order['discount'] ?? 0);
+$total = (float)($order['total'] ?? 0);
 
 $customerName = trim(($order['first_name'] ?? '') . ' ' . ($order['last_name'] ?? ''));
 if (empty($customerName) && !empty($customer)) {
@@ -40,7 +40,12 @@ if (empty($customerName)) {
     $customerName = 'Valued Customer';
 }
 $customerEmail = $order['email'] ?? ($customer['email'] ?? '');
-$shippingAddress = $order['shipping_address'] ?? null;
+$shippingAddress = ($deliveryMethod === 'delivery') ? [
+    'recipient_name' => $order['recipient_name'] ?? $customerName,
+    'address_line_1' => $order['street_details'] ?? '',
+    'area'           => $order['area'] ?? '',
+    'county'         => $order['county'] ?? '',
+] : null;
 ?>
 
   <main class="main">

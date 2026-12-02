@@ -180,7 +180,7 @@ $isVerified = !empty($customer['email_verified_at']);
                                                 <div class="order-summary small text-muted">
                                                     <span><?= (int)$ord['item_count'] ?> <?= (int)$ord['item_count'] === 1 ? 'item' : 'items' ?></span>
                                                     <span class="mx-1">•</span>
-                                                    <span class="order-amount fw-bold text-dark fs-6"><?= e(format_money($ord['total_amount'])) ?></span>
+                                                    <span class="order-amount fw-bold text-dark fs-6"><?= e(format_money($ord['total'])) ?></span>
                                                     <span class="mx-1">•</span>
                                                     <span>Payment: <?= e(ucfirst($ord['payment_status'] ?? 'pending')) ?></span>
                                                 </div>
@@ -195,10 +195,10 @@ $isVerified = !empty($customer['email_verified_at']);
                                 </div>
 
                                 <!-- Pagination -->
-                                <?php if (($orders['total_pages'] ?? 1) > 1): ?>
+                                <?php if (($orders['pages'] ?? 1) > 1): ?>
                                     <nav class="mt-4">
                                         <ul class="pagination pagination-sm justify-content-center">
-                                            <?php for ($i = 1; $i <= $orders['total_pages']; $i++): ?>
+                                            <?php for ($i = 1; $i <= $orders['pages']; $i++): ?>
                                                 <li class="page-item <?= $i === (int)$orders['page'] ? 'active' : '' ?>">
                                                     <a class="page-link" href="<?= e(url('account/orders?page=' . $i)) ?>"><?= $i ?></a>
                                                 </li>
@@ -233,8 +233,8 @@ $isVerified = !empty($customer['email_verified_at']);
                                                 <i class="bi bi-check-circle-fill text-success mt-1"></i>
                                                 <div>
                                                     <span class="fw-bold text-dark"><?= e(ucfirst($t['status'])) ?></span>
-                                                    <?php if (!empty($t['notes'])): ?>
-                                                        <span class="text-muted">— <?= e($t['notes']) ?></span>
+                                                    <?php if (!empty($t['note'])): ?>
+                                                        <span class="text-muted">— <?= e($t['note']) ?></span>
                                                     <?php endif; ?>
                                                     <div class="text-muted" style="font-size: 0.8rem;"><?= e(date('M j, Y g:i A', strtotime($t['created_at']))) ?></div>
                                                 </div>
@@ -264,7 +264,7 @@ $isVerified = !empty($customer['email_verified_at']);
                                                     <span class="small text-muted">SKU: <?= e($item['sku']) ?></span>
                                                 </td>
                                                 <td class="small text-muted">
-                                                    <?= e(trim(($item['variant_size'] ? 'Size: ' . $item['variant_size'] : '') . ' ' . ($item['variant_color'] ? 'Color: ' . $item['variant_color'] : ''))) ?: 'Standard' ?>
+                                                    <?= e(trim(($item['size'] ? 'Size: ' . $item['size'] : '') . ' ' . ($item['color'] ? 'Color: ' . $item['color'] : ''))) ?: 'Standard' ?>
                                                 </td>
                                                 <td class="text-center"><?= (int)$item['quantity'] ?></td>
                                                 <td class="text-end"><?= e(format_money($item['unit_price'])) ?></td>
@@ -277,19 +277,19 @@ $isVerified = !empty($customer['email_verified_at']);
                                             <td colspan="4" class="text-end small text-muted">Subtotal:</td>
                                             <td class="text-end"><?= e(format_money($order['subtotal'])) ?></td>
                                         </tr>
-                                        <?php if ((float)$order['discount_amount'] > 0): ?>
+                                        <?php if ((float)$order['discount'] > 0): ?>
                                             <tr>
                                                 <td colspan="4" class="text-end small text-success">Discount:</td>
-                                                <td class="text-end text-success">-<?= e(format_money($order['discount_amount'])) ?></td>
+                                                <td class="text-end text-success">-<?= e(format_money($order['discount'])) ?></td>
                                             </tr>
                                         <?php endif; ?>
                                         <tr>
                                             <td colspan="4" class="text-end small text-muted">Delivery Fee:</td>
-                                            <td class="text-end"><?= e(format_money($order['shipping_fee'])) ?></td>
+                                            <td class="text-end"><?= e(format_money($order['delivery_fee'])) ?></td>
                                         </tr>
                                         <tr class="fw-bold fs-6">
                                             <td colspan="4" class="text-end">Total Amount:</td>
-                                            <td class="text-end text-primary"><?= e(format_money($order['total_amount'])) ?></td>
+                                            <td class="text-end text-primary"><?= e(format_money($order['total'])) ?></td>
                                         </tr>
                                     </tfoot>
                                 </table>
@@ -301,11 +301,11 @@ $isVerified = !empty($customer['email_verified_at']);
                                     <div class="p-3 border rounded bg-light h-100">
                                         <h6 class="fw-bold mb-2"><i class="bi bi-geo-alt me-1 text-primary"></i> Delivery Location</h6>
                                         <div class="small">
-                                            <strong><?= e($order['shipping_recipient_name']) ?></strong><br>
-                                            Phone: <?= e($order['shipping_phone']) ?><br>
-                                            County: <?= e($order['shipping_county']) ?><br>
-                                            Area / City: <?= e($order['shipping_area']) ?><br>
-                                            Street Details: <?= e($order['shipping_street_address']) ?>
+                                            <strong><?= e($order['recipient_name']) ?></strong><br>
+                                            Phone: <?= e($order['phone']) ?><br>
+                                            County: <?= e($order['county']) ?><br>
+                                            Area / City: <?= e($order['area']) ?><br>
+                                            Street Details: <?= e($order['street_details']) ?>
                                         </div>
                                     </div>
                                 </div>
@@ -313,12 +313,12 @@ $isVerified = !empty($customer['email_verified_at']);
                                     <div class="p-3 border rounded bg-light h-100">
                                         <h6 class="fw-bold mb-2"><i class="bi bi-credit-card me-1 text-primary"></i> Payment Information</h6>
                                         <div class="small">
-                                            Method: <strong><?= e(ucfirst($order['payment_method'] ?? 'M-Pesa')) ?></strong><br>
+                                            Method: <strong><?= e(ucfirst($order['payment']['method'] ?? 'M-Pesa')) ?></strong><br>
                                             Status: <span class="badge bg-secondary"><?= e(ucfirst($order['payment_status'] ?? 'pending')) ?></span><br>
-                                            <?php if (!empty($order['payment_reference'])): ?>
-                                                Transaction Ref: <code><?= e($order['payment_reference']) ?></code><br>
+                                            <?php if (!empty($order['payment']['mpesa_receipt'])): ?>
+                                                Transaction Ref: <code><?= e($order['payment']['mpesa_receipt']) ?></code><br>
                                             <?php endif; ?>
-                                            Paid Amount: <?= e(format_money($order['total_amount'])) ?>
+                                            Paid Amount: <?= e(format_money($order['total'])) ?>
                                         </div>
                                     </div>
                                 </div>
@@ -460,6 +460,11 @@ $isVerified = !empty($customer['email_verified_at']);
                                         <div class="col-md-6">
                                             <label class="form-label small fw-bold">Phone Number</label>
                                             <input type="tel" name="phone" class="form-control form-control-sm" value="<?= e($customer['phone'] ?? '') ?>" placeholder="0712 345 678">
+                                        </div>
+                                        <div class="col-md-6">
+                                            <label class="form-label small fw-bold">Current Password</label>
+                                            <input type="password" name="current_password" class="form-control form-control-sm" autocomplete="current-password">
+                                            <span class="form-text small text-muted">Required only when changing your email address.</span>
                                         </div>
                                         <div class="col-12 mt-3">
                                             <button type="submit" class="btn btn-primary btn-sm px-4">Save Changes</button>
