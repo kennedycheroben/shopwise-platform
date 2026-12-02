@@ -645,7 +645,11 @@ $stmtLinkUser = $pdo->prepare("SELECT * FROM users WHERE id = :id");
 $stmtLinkUser->execute([':id' => $linkUserId]);
 $linkedRow = $stmtLinkUser->fetch(PDO::FETCH_ASSOC);
 
-$res['existing_pwd_preserved'] = password_verify($linkPwd, $linkedRow['password_hash'] ?? '');
+// F1 security fix (account pre-hijacking): linking Google must REMOVE the
+// retained local password rather than preserve it, so the mailbox owner - not
+// whoever pre-registered the address - controls the account afterwards.
+$res['existing_pwd_removed'] = ($linkedRow['password_hash'] === null)
+    && !password_verify($linkPwd, $linkedRow['password_hash'] ?? '');
 $res['existing_google_id_linked'] = (($linkedRow['google_id'] ?? '') === $linkPayload['sub']);
 $res['existing_email_now_verified'] = !empty($linkedRow['email_verified_at']);
 
@@ -782,7 +786,11 @@ assert_g_true "new_customer_return_url_preserved" "Return URL (/checkout) preser
 assert_g_true "returning_google_user_signs_in" "Returning customer with linked Google ID signs in successfully"
 assert_g_true "duplicate_account_prevented" "Subsequent Google logins do not create duplicate accounts"
 assert_g_true "existing_account_linked" "Existing account with matching email securely links Google identity"
-assert_g_true "existing_pwd_preserved" "Identity linking preserves existing customer password hash"
+# Contract change (F1 security fix, PR #5): this assertion previously read
+# "existing_pwd_preserved" and codified the password-retention vulnerability
+# (an attacker pre-registers the victim's address and keeps the password after
+# the victim links Google). Linking must now remove the retained password.
+assert_g_true "existing_pwd_removed" "Identity linking removes the retained local password (F1 security fix)"
 assert_g_true "existing_google_id_linked" "Google ID attached to existing account upon linking"
 assert_g_true "existing_email_now_verified" "Email marked verified upon verified Google identity linking"
 assert_g_true "link_no_duplicate_row" "Linking does not create a duplicate user record"

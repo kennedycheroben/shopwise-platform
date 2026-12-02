@@ -282,7 +282,12 @@ final class StaffService
         if (isset($data['roles']) && is_array($data['roles'])) {
             $requestedRoles = $data['roles'];
         } elseif (isset($data['role'])) {
-            $requestedRoles = is_array($data['role']) ? $data['role'] : [$data['role']];
+            // The admin edit form exposes a single primary-role select. Changing the
+            // primary role must not silently collapse a user's other roles: keep the
+            // existing secondary roles and swap only the primary.
+            $singleRole = is_array($data['role']) ? $data['role'] : [$data['role']];
+            $secondaryRoles = array_values(array_diff($user['roles'], [$user['role']]));
+            $requestedRoles = array_merge($singleRole, $secondaryRoles);
         } else {
             $requestedRoles = $user['roles'];
         }

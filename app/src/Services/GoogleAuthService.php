@@ -467,7 +467,7 @@ final class GoogleAuthService
 
         // 1. Check if user already exists with this google_id
         $stmt = $pdo->prepare("
-            SELECT id, role, first_name, last_name, email, phone, status, google_id, avatar_url, email_verified_at
+            SELECT id, role, first_name, last_name, email, phone, status, google_id, avatar_url, email_verified_at, password_hash
             FROM users
             WHERE google_id = :gid
             LIMIT 1
@@ -476,6 +476,9 @@ final class GoogleAuthService
         $existingByGoogle = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if ($existingByGoogle) {
+            // A retained local password from before linking hardening existed must be
+            // removed: it may have been chosen by whoever pre-registered the address.
+            $hadRetainedPassword = !empty($existingByGoogle['password_hash']);
             // Role guard: Administrative or staff accounts CANNOT authenticate through storefront Google OAuth
             if ($existingByGoogle['role'] !== 'customer') {
                 return [false, 'Administrative and staff accounts cannot sign in through the storefront customer portal.'];
@@ -489,6 +492,8 @@ final class GoogleAuthService
                 $pdo->prepare("
                     UPDATE users
                     SET email_verified_at = NOW(),
+                        password_changed_at = CASE WHEN password_hash IS NOT NULL THEN NOW() ELSE password_changed_at END,
+                        password_hash = NULL,
                         avatar_url = COALESCE(avatar_url, :avatar),
                         last_login_at = NOW(),
                         updated_at = NOW()
@@ -501,7 +506,9 @@ final class GoogleAuthService
             } else {
                 $pdo->prepare("
                     UPDATE users
-                    SET avatar_url = COALESCE(avatar_url, :avatar),
+                    SET password_changed_at = CASE WHEN password_hash IS NOT NULL THEN NOW() ELSE password_changed_at END,
+                        password_hash = NULL,
+                        avatar_url = COALESCE(avatar_url, :avatar),
                         last_login_at = NOW(),
                         updated_at = NOW()
                     WHERE id = :id
@@ -509,6 +516,10 @@ final class GoogleAuthService
                     ':avatar' => $avatarUrl,
                     ':id'     => $existingByGoogle['id'],
                 ]);
+            }
+
+            if ($hadRetainedPassword) {
+                self::notifyPasswordRemoved((string)$existingByGoogle['email'], (string)$existingByGoogle['first_name']);
             }
 
             // Re-fetch clean user row
@@ -574,7 +585,7 @@ final class GoogleAuthService
             try {
                 $pdo->beginTransaction();
                 $lockStmt = $pdo->prepare("
-                    SELECT role, status, email_verified_at, google_id
+                    SELECT role, status, email_verified_at, google_id, password_hash
                     FROM users
                     WHERE id = :id
                     LIMIT 1
@@ -591,9 +602,16 @@ final class GoogleAuthService
                     return [false, 'This ShopWise account is not eligible for Google sign-in. Please use your existing sign-in method or contact support.'];
                 }
 
+                // Google proved ownership of the mailbox. The local password was set by
+                // whoever registered the row and cannot be trusted (account pre-hijacking:
+                // an attacker registers the victim's address first and keeps the password).
+                // Remove it and invalidate every existing password session.
+                $hadLocalPassword = !empty($lockedUser['password_hash']);
                 $pdo->prepare("
                     UPDATE users
                     SET google_id = :gid,
+                        password_changed_at = CASE WHEN password_hash IS NOT NULL THEN NOW() ELSE password_changed_at END,
+                        password_hash = NULL,
                         avatar_url = COALESCE(avatar_url, :avatar),
                         email_verified_at = COALESCE(email_verified_at, NOW()),
                         last_login_at = NOW(),
@@ -640,6 +658,10 @@ final class GoogleAuthService
             AuditLogger::log($userId, 'customer_linked_google', 'user', $userId, [
                 'email' => $email,
             ], $ip);
+
+            if ($hadLocalPassword) {
+                self::notifyPasswordRemoved((string)$linkedUser['email'], (string)$linkedUser['first_name']);
+            }
 
             $returnUrl = $savedSession['return_url'] ?? '/account';
             return [true, ['message' => 'Welcome back!', 'user' => $linkedUser, 'return_url' => $returnUrl], $linkedUser, $returnUrl];
@@ -714,5 +736,40 @@ final class GoogleAuthService
 
         $returnUrl = $savedSession['return_url'] ?? '/account';
         return [true, ['message' => 'Account created successfully with Google.', 'user' => $newUser, 'return_url' => $returnUrl], $newUser, $returnUrl];
+    }
+
+    /**
+     * Notify the mailbox owner that the local password was removed because
+     * Google sign-in was linked/used. Queued (sent by the email cron).
+     */
+    private static function notifyPasswordRemoved(string $email, string $firstName): void
+    {
+        $name = trim($firstName) !== '' ? $firstName : 'there';
+        $subject = 'Your ShopWise password was removed';
+        $text = (
+            "Hello {$name},\n\n" .
+            "Google sign-in was used for your ShopWise account ({$email}). " .
+            "For your security, the account's existing password has been removed, " .
+            "so only Google sign-in (or a new password you set) can access the account.\n\n" .
+            "If this was not you, contact support immediately. " .
+            "You can set a new password from your account page or the forgot-password link.\n\n" .
+            "ShopWise Kenya"
+        );
+        $html = (
+            '<p>Hello ' . htmlspecialchars($name, ENT_QUOTES, 'UTF-8') . ',</p>' .
+            '<p>Google sign-in was used for your ShopWise account (' .
+            htmlspecialchars($email, ENT_QUOTES, 'UTF-8') . '). For your security, the account\'s ' .
+            'existing password has been removed, so only Google sign-in (or a new password you set) ' .
+            'can access the account.</p>' .
+            '<p>If this was not you, contact support immediately. You can set a new password from ' .
+            'your account page or the forgot-password link.</p>' .
+            '<p>ShopWise Kenya</p>'
+        );
+        try {
+            MailerService::queue($email, $subject, $html, $text);
+        } catch (\Throwable $e) {
+            // Notification failure must never break sign-in; the password removal
+            // and audit log have already been committed.
+        }
     }
 }

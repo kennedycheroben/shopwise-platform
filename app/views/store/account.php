@@ -461,6 +461,11 @@ $isVerified = !empty($customer['email_verified_at']);
                                             <label class="form-label small fw-bold">Phone Number</label>
                                             <input type="tel" name="phone" class="form-control form-control-sm" value="<?= e($customer['phone'] ?? '') ?>" placeholder="0712 345 678">
                                         </div>
+                                        <div class="col-md-6">
+                                            <label class="form-label small fw-bold">Current Password</label>
+                                            <input type="password" name="current_password" class="form-control form-control-sm" autocomplete="current-password">
+                                            <span class="form-text small text-muted">Required only when changing your email address.</span>
+                                        </div>
                                         <div class="col-12 mt-3">
                                             <button type="submit" class="btn btn-primary btn-sm px-4">Save Changes</button>
                                         </div>

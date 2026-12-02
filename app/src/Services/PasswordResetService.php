@@ -82,11 +82,7 @@ final class PasswordResetService
      */
     public static function reset(string $token, string $password): bool
     {
-        if (!preg_match('/^[a-f0-9]{64}$/', $token) || strlen($password) < 8) {
-            return false;
-        }
-
-        if (CustomerAuthService::isPasswordCommon($password)) {
+        if (!preg_match('/^[a-f0-9]{64}$/', $token)) {
             return false;
         }
 
@@ -98,6 +94,16 @@ final class PasswordResetService
             $q->execute([':hash' => $hash]);
             $row = $q->fetch(PDO::FETCH_ASSOC);
             if (!$row) {
+                return false;
+            }
+
+            // Administrators must satisfy the same shared password policy as
+            // customer accounts (>= 10 chars, letter + digit, not common, not
+            // the email local-part). Rejected without consuming the token.
+            $emailStmt = $pdo->prepare('SELECT email FROM users WHERE id = :id');
+            $emailStmt->execute([':id' => $row['user_id']]);
+            $adminEmail = (string)$emailStmt->fetchColumn();
+            if (CustomerAuthService::validatePasswordPolicy($password, $adminEmail) !== null) {
                 return false;
             }
 

@@ -12,8 +12,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $error = 'Your form session expired. Please try again.';
     } elseif (($_POST['password'] ?? '') !== ($_POST['password_confirmation'] ?? '')) {
         $error = 'The password confirmation does not match.';
-    } elseif (strlen($_POST['password'] ?? '') < 8) {
-        $error = 'Your new password must be at least 8 characters.';
+    } elseif (strlen($_POST['password'] ?? '') < 10) {
+        $error = 'Your new password must be at least 10 characters.';
     } elseif (\App\Services\CustomerAuthService::isPasswordCommon($_POST['password'] ?? '')) {
         $error = 'This password is too common or easily guessed. Please choose a stronger password.';
     } elseif (!PasswordResetService::reset($token, $_POST['password'] ?? '')) {
