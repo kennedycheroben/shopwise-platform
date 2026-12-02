@@ -41,8 +41,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         try {
             $productId = ProductService::create($_POST, $actorId, $ip);
-            flash_set('success', 'Product created successfully! A default variant was generated. You can now manage variants and upload photos below.');
-            redirect('admin/products/edit.php?id=' . $productId);
+            flash_set('success', 'Product created successfully! A default variant was generated. Next, add photos on the Photos & Media tab.');
+            redirect('admin/products/edit.php?id=' . $productId . '&tab=images');
         } catch (\Throwable $e) {
             flash_set('error', $e->getMessage());
         }

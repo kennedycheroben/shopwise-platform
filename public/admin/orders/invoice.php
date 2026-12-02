@@ -5,7 +5,7 @@ require dirname(__DIR__, 3) . '/app/views/admin/guard.php';
 use App\Services\OrderService;
 use App\Services\Permissions;
 
-Permissions::require('orders.view');
+Permissions::require('orders.invoice');
 
 $rawId = $_GET['id'] ?? null;
 if ($rawId === null || !is_numeric($rawId) || (int)$rawId <= 0) {

@@ -36,6 +36,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         ':hash' => password_hash($newPassword, PASSWORD_DEFAULT),
                         ':id' => $adminUser['id'],
                     ]);
+                    // Keep the session snapshot in sync so guard.php does not
+                    // immediately invalidate the session we just updated.
+                    $_SESSION['admin_user']['password_changed_at'] = $pdo->query(
+                        'SELECT password_changed_at FROM users WHERE id = ' . (int)$adminUser['id']
+                    )->fetchColumn();
                     flash_set('success', 'Your password has been changed successfully.');
                     redirect('admin/profile.php');
                 }

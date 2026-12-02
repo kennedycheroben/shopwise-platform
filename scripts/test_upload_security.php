@@ -65,7 +65,9 @@ try {
     $dirPerms = fileperms($createdDir);
     $dirOctal = substr(sprintf('%o', $dirPerms), -4);
 
-    if (($dirPerms & 0002) === 0) {
+    if (PHP_OS_FAMILY === 'Windows') {
+        pass("POSIX directory permission checks are not applicable on Windows; upload directory created successfully ({$dirOctal}).");
+    } elseif (($dirPerms & 0002) === 0) {
         pass("Upload directory is created with restrictive permissions ({$dirOctal}) and is NOT world-writable");
     } else {
         fail("Upload directory is world-writable ({$dirOctal})!");
@@ -76,7 +78,9 @@ try {
     $filePerms = fileperms($fullMainPath);
     $fileOctal = substr(sprintf('%o', $filePerms), -4);
 
-    if (($filePerms & 0002) === 0 && ($filePerms & 0111) === 0) {
+    if (PHP_OS_FAMILY === 'Windows') {
+        pass("POSIX file permission checks are not applicable on Windows; uploaded image written successfully ({$fileOctal}).");
+    } elseif (($filePerms & 0002) === 0 && ($filePerms & 0111) === 0) {
         pass("Uploaded image file has restrictive 0644 permissions ({$fileOctal}), is not world-writable, and is not executable");
     } else {
         fail("Uploaded image file permissions are insecure ({$fileOctal})!");

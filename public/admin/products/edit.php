@@ -14,6 +14,13 @@ $currentUser = AdminAuthService::user();
 $actorId = (int)$currentUser['id'];
 $ip = $_SERVER['REMOTE_ADDR'] ?? '127.0.0.1';
 
+// Image controls must match the permissions enforced by the POST handlers.
+$canEditImages = Permissions::can('products.edit');
+$canDeleteImages = Permissions::can('products.delete');
+
+$uploadMaxBytes = (int)($appConfig['uploads']['max_file_size'] ?? 5242880);
+$uploadLimitMb = rtrim(rtrim(number_format($uploadMaxBytes / 1048576, 1, '.', ''), '0'), '.');
+
 $productId = (int)($_GET['id'] ?? $_POST['product_id'] ?? 0);
 $product = ProductService::find($productId);
 
@@ -159,6 +166,20 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $imageId = (int)($_POST['image_id'] ?? 0);
             ProductImageService::update($productId, $imageId, $_POST, $actorId, $ip);
             flash_set('success', 'Image details updated.');
+            redirect('admin/products/edit.php?id=' . $productId . '&tab=images');
+        }
+
+        // --- Action: Replace Image File ---
+        elseif ($action === 'replace_image') {
+            Permissions::require('products.edit');
+            $imageId = (int)($_POST['image_id'] ?? 0);
+
+            if (!isset($_FILES['image']) || !is_int($_FILES['image']['error'] ?? null) || $_FILES['image']['error'] === UPLOAD_ERR_NO_FILE) {
+                throw new InvalidArgumentException("Please select an image file to upload.");
+            }
+
+            ProductImageService::replace($productId, $imageId, $_FILES['image'], $actorId, $ip);
+            flash_set('success', 'Product image replaced successfully. Alt text, colour tag, order, and primary status were preserved.');
             redirect('admin/products/edit.php?id=' . $productId . '&tab=images');
         }
 
@@ -556,11 +577,22 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
         <!-- TAB 3: PHOTOS & MEDIA                      -->
         <!-- ========================================== -->
         <div class="tab-pane fade <?= $activeTab === 'images' ? 'show active' : '' ?>" id="tab-images" role="tabpanel">
+            <?php if (!$canEditImages): ?>
+                <div class="alert alert-info d-flex align-items-start gap-2" role="status">
+                    <i class="bi bi-info-circle-fill mt-1"></i>
+                    <div>
+                        <strong>Read-only photo gallery.</strong>
+                        Your role can view product photos but does not include the <code>products.edit</code> permission, so upload, replace, reorder, and primary-image controls are hidden.
+                    </div>
+                </div>
+            <?php endif; ?>
+
+            <?php if ($canEditImages): ?>
             <!-- Upload Box -->
             <div class="card mb-4">
                 <div class="card-header">
                     <h5 class="card-title mb-0">Upload New Product Photos</h5>
-                    <p class="card-subtitle text-muted mb-0" style="font-size: 13px;">Supports genuine JPG, PNG, and WebP up to 5MB each. Automatically converted to optimized WebP.</p>
+                    <p class="card-subtitle text-muted mb-0" style="font-size: 13px;">Supports genuine JPG, PNG, and WebP up to <?= e($uploadLimitMb) ?>MB each. Automatically converted to optimized WebP.</p>
                 </div>
                 <div class="card-body">
                     <form action="<?= e(url('admin/products/edit.php?id=' . $productId)) ?>" method="POST" enctype="multipart/form-data" id="imageUploadForm">
@@ -571,7 +603,8 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                         <div class="row g-3 align-items-end mb-3">
                             <div class="col-md-6">
                                 <label for="imagesInput" class="form-label fw-semibold">Select Image Files <span class="text-danger">*</span></label>
-                                <input class="form-control" type="file" id="imagesInput" name="images[]" accept="image/jpeg,image/png,image/webp" multiple required>
+                                <input class="form-control" type="file" id="imagesInput" name="images[]" accept="image/jpeg,image/png,image/webp" multiple required data-max-bytes="<?= (int)$uploadMaxBytes ?>">
+                                <div class="form-text">Maximum <?= e($uploadLimitMb) ?>MB per file. Uploads are re-encoded to strip metadata.</div>
                             </div>
                             <div class="col-md-3">
                                 <label for="image_color" class="form-label fw-semibold">Variant Color Tag</label>
@@ -594,13 +627,14 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                     </form>
                 </div>
             </div>
+            <?php endif; ?>
 
             <!-- Existing Photos Gallery -->
             <div class="card">
                 <div class="card-header d-flex justify-content-between align-items-center">
                     <div>
                         <h5 class="card-title mb-0">Photo Gallery</h5>
-                        <p class="card-subtitle text-muted mb-0" style="font-size: 13px;">Reorder, set primary display thumbnail, or associate photos with variant colors.</p>
+                        <p class="card-subtitle text-muted mb-0" style="font-size: 13px;"><?= $canEditImages ? 'Drag photos to reorder, set the primary display image, replace files, or tag variant colors.' : 'Primary image and variant colour tags.' ?></p>
                     </div>
                     <span class="badge rounded-pill bg-light text-dark border"><?= count($images) ?> image(s)</span>
                 </div>
@@ -609,16 +643,18 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                         <div class="text-center py-5">
                             <i class="bi bi-image text-muted" style="font-size: 3rem;"></i>
                             <h5 class="mt-3">No images uploaded for this product</h5>
-                            <p class="text-muted">Upload high-resolution photos above to attract more shoppers.</p>
+                            <p class="text-muted mb-0"><?= $canEditImages ? 'Upload high-resolution photos above to attract more shoppers.' : 'An administrator has not uploaded any photos for this product yet.' ?></p>
                         </div>
                     <?php else: ?>
                         <div class="row g-3" id="imageGalleryGrid">
-                            <?php foreach ($images as $img): ?>
-                                <div class="col-6 col-sm-4 col-md-3 col-xl-2 image-card-wrapper" data-image-id="<?= (int)$img['id'] ?>">
+                            <?php $position = 0; foreach ($images as $img): $position++; ?>
+                                <div class="col-6 col-sm-4 col-md-3 col-xl-2 image-card-wrapper"
+                                     data-image-id="<?= (int)$img['id'] ?>"
+                                     <?= $canEditImages && count($images) > 1 ? 'draggable="true" style="cursor: grab;"' : '' ?>>
                                     <div class="card h-100 border <?= $img['is_primary'] ? 'border-primary shadow-sm' : '' ?>" style="overflow: hidden;">
                                         <div style="position: relative; height: 160px; background: var(--background-color);">
                                             <img src="<?= e(product_image_url($img['path'])) ?>" alt="<?= e($img['alt_text']) ?>" style="width: 100%; height: 100%; object-fit: cover;">
-                                            
+
                                             <?php if ($img['is_primary']): ?>
                                                 <span class="badge bg-primary position-absolute top-0 start-0 m-2">
                                                     <i class="bi bi-star-fill me-1"></i> Primary
@@ -630,6 +666,8 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                                                     <?= e($img['color']) ?>
                                                 </span>
                                             <?php endif; ?>
+
+                                            <span class="badge bg-light text-dark border position-absolute top-0 end-0 m-2 image-order-badge" title="Gallery position"><?= $position ?></span>
                                         </div>
 
                                         <div class="card-body p-2 d-flex flex-column justify-content-between">
@@ -637,42 +675,67 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                                                 <?= e($img['alt_text']) ?>
                                             </div>
 
-                                            <div class="d-flex justify-content-between align-items-center gap-1">
-                                                <?php if (!$img['is_primary']): ?>
-                                                    <form action="<?= e(url('admin/products/edit.php?id=' . $productId)) ?>" method="POST" class="d-inline">
+                                            <div class="d-flex flex-wrap justify-content-between align-items-center gap-1">
+                                                <div class="d-flex flex-wrap align-items-center gap-1">
+                                                    <?php if ($canEditImages): ?>
+                                                        <?php if (!$img['is_primary']): ?>
+                                                            <form action="<?= e(url('admin/products/edit.php?id=' . $productId)) ?>" method="POST" class="d-inline">
+                                                                <?= csrf_field() ?>
+                                                                <input type="hidden" name="action" value="set_primary_image">
+                                                                <input type="hidden" name="product_id" value="<?= $productId ?>">
+                                                                <input type="hidden" name="image_id" value="<?= (int)$img['id'] ?>">
+                                                                <button type="submit" class="btn btn-outline-primary btn-sm p-1" title="Set as Primary" aria-label="Set image <?= $position ?> as primary">
+                                                                    <i class="bi bi-star"></i>
+                                                                </button>
+                                                            </form>
+                                                        <?php else: ?>
+                                                            <button type="button" class="btn btn-primary btn-sm p-1 disabled" title="Current Primary" aria-label="Current primary image">
+                                                                <i class="bi bi-star-fill"></i>
+                                                            </button>
+                                                        <?php endif; ?>
+
+                                                        <button type="button"
+                                                                class="btn btn-outline-secondary btn-sm p-1 edit-image-btn"
+                                                                data-id="<?= (int)$img['id'] ?>"
+                                                                data-alt="<?= e($img['alt_text']) ?>"
+                                                                data-color="<?= e($img['color'] ?? '') ?>"
+                                                                title="Edit Alt / Color"
+                                                                aria-label="Edit alt text and colour for image <?= $position ?>">
+                                                            <i class="bi bi-pencil"></i>
+                                                        </button>
+
+                                                        <button type="button"
+                                                                class="btn btn-outline-secondary btn-sm p-1 replace-image-btn"
+                                                                data-id="<?= (int)$img['id'] ?>"
+                                                                data-alt="<?= e($img['alt_text']) ?>"
+                                                                title="Replace image file"
+                                                                aria-label="Replace image file for image <?= $position ?>">
+                                                            <i class="bi bi-arrow-repeat"></i>
+                                                        </button>
+                                                    <?php endif; ?>
+
+                                                    <?php if ($canDeleteImages): ?>
+                                                    <form action="<?= e(url('admin/products/edit.php?id=' . $productId)) ?>" method="POST" class="d-inline" onsubmit="return confirm('Delete this image?');">
                                                         <?= csrf_field() ?>
-                                                        <input type="hidden" name="action" value="set_primary_image">
+                                                        <input type="hidden" name="action" value="delete_image">
                                                         <input type="hidden" name="product_id" value="<?= $productId ?>">
                                                         <input type="hidden" name="image_id" value="<?= (int)$img['id'] ?>">
-                                                        <button type="submit" class="btn btn-outline-primary btn-sm p-1" title="Set as Primary">
-                                                            <i class="bi bi-star"></i>
+                                                        <button type="submit" class="btn btn-outline-danger btn-sm p-1" title="Delete Image" aria-label="Delete image <?= $position ?>">
+                                                            <i class="bi bi-trash"></i>
                                                         </button>
                                                     </form>
-                                                <?php else: ?>
-                                                    <button type="button" class="btn btn-primary btn-sm p-1 disabled" title="Current Primary">
-                                                        <i class="bi bi-star-fill"></i>
-                                                    </button>
-                                                <?php endif; ?>
+                                                    <?php endif; ?>
+                                                </div>
 
-                                                <button type="button" 
-                                                        class="btn btn-outline-secondary btn-sm p-1 edit-image-btn"
-                                                        data-id="<?= (int)$img['id'] ?>"
-                                                        data-alt="<?= e($img['alt_text']) ?>"
-                                                        data-color="<?= e($img['color'] ?? '') ?>"
-                                                        title="Edit Alt / Color">
-                                                    <i class="bi bi-pencil"></i>
-                                                </button>
-
-                                                <?php if (\App\Services\Permissions::can('products.delete')): ?>
-                                                <form action="<?= e(url('admin/products/edit.php?id=' . $productId)) ?>" method="POST" class="d-inline" onsubmit="return confirm('Delete this image?');">
-                                                    <?= csrf_field() ?>
-                                                    <input type="hidden" name="action" value="delete_image">
-                                                    <input type="hidden" name="product_id" value="<?= $productId ?>">
-                                                    <input type="hidden" name="image_id" value="<?= (int)$img['id'] ?>">
-                                                    <button type="submit" class="btn btn-outline-danger btn-sm p-1" title="Delete Image">
-                                                        <i class="bi bi-trash"></i>
-                                                    </button>
-                                                </form>
+                                                <?php if ($canEditImages && count($images) > 1): ?>
+                                                    <div class="d-flex align-items-center gap-1" role="group" aria-label="Reorder image <?= $position ?>">
+                                                        <button type="button" class="btn btn-outline-secondary btn-sm p-1 move-image-up" title="Move earlier" aria-label="Move image <?= $position ?> earlier">
+                                                            <i class="bi bi-arrow-up"></i>
+                                                        </button>
+                                                        <button type="button" class="btn btn-outline-secondary btn-sm p-1 move-image-down" title="Move later" aria-label="Move image <?= $position ?> later">
+                                                            <i class="bi bi-arrow-down"></i>
+                                                        </button>
+                                                    </div>
                                                 <?php endif; ?>
                                             </div>
                                         </div>
@@ -681,15 +744,31 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                             <?php endforeach; ?>
                         </div>
 
-                        <!-- Reorder Images Form (Optional buttons) -->
-                        <form action="<?= e(url('admin/products/edit.php?id=' . $productId)) ?>" method="POST" id="reorderImagesForm" class="mt-3">
-                            <?= csrf_field() ?>
-                            <input type="hidden" name="action" value="reorder_images">
-                            <input type="hidden" name="product_id" value="<?= $productId ?>">
-                            <?php foreach ($images as $img): ?>
-                                <input type="hidden" name="ordered_ids[]" value="<?= (int)$img['id'] ?>">
-                            <?php endforeach; ?>
-                        </form>
+                        <?php if ($canEditImages && count($images) > 1): ?>
+                            <!-- Visible, accessible reordering controls -->
+                            <form action="<?= e(url('admin/products/edit.php?id=' . $productId)) ?>" method="POST" id="reorderImagesForm" class="mt-4 pt-3 border-top">
+                                <?= csrf_field() ?>
+                                <input type="hidden" name="action" value="reorder_images">
+                                <input type="hidden" name="product_id" value="<?= $productId ?>">
+
+                                <div id="orderedImageIds">
+                                    <?php foreach ($images as $img): ?>
+                                        <input type="hidden" name="ordered_ids[]" value="<?= (int)$img['id'] ?>">
+                                    <?php endforeach; ?>
+                                </div>
+
+                                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                                    <div>
+                                        <div class="fw-semibold"><i class="bi bi-arrows-move me-1"></i> Display order</div>
+                                        <div class="text-muted small">Drag a photo, or use its up/down arrows. The first photo leads the storefront gallery.</div>
+                                        <div id="imageOrderStatus" class="small text-muted" aria-live="polite">Current order matches the saved order.</div>
+                                    </div>
+                                    <button type="submit" class="btn btn-outline-primary" id="saveImageOrderBtn">
+                                        <i class="bi bi-save me-1"></i> Save display order
+                                    </button>
+                                </div>
+                            </form>
+                        <?php endif; ?>
                     <?php endif; ?>
                 </div>
             </div>
@@ -945,6 +1024,43 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
     </div>
 </div>
 
+<?php if ($canEditImages): ?>
+<!-- Replace Image File Modal -->
+<div class="modal fade" id="replaceImageModal" tabindex="-1" aria-labelledby="replaceImageModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+        <form action="<?= e(url('admin/products/edit.php?id=' . $productId)) ?>" method="POST" enctype="multipart/form-data" class="modal-content">
+            <?= csrf_field() ?>
+            <input type="hidden" name="action" value="replace_image">
+            <input type="hidden" name="product_id" value="<?= $productId ?>">
+            <input type="hidden" name="image_id" id="replace_image_id">
+
+            <div class="modal-header">
+                <h5 class="modal-title" id="replaceImageModalLabel">Replace Photo File</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <p class="text-muted small mb-3" id="replace_image_current"></p>
+
+                <div class="mb-0">
+                    <label for="replace_image_file" class="form-label fw-semibold">New Image File <span class="text-danger">*</span></label>
+                    <input class="form-control" type="file" id="replace_image_file" name="image" accept="image/jpeg,image/png,image/webp" required>
+                    <div class="form-text">Maximum <?= e($uploadLimitMb) ?>MB. The new file replaces the photo in place.</div>
+                </div>
+
+                <div class="alert alert-info mt-3 mb-0" style="font-size: 13px;">
+                    <i class="bi bi-info-circle me-1"></i>
+                    Alt text, variant colour tag, gallery position, and primary status are all preserved.
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">Cancel</button>
+                <button type="submit" class="btn btn-primary">Replace Photo</button>
+            </div>
+        </form>
+    </div>
+</div>
+<?php endif; ?>
+
 <?php
 $pageScripts = <<<HTML
 <script>
@@ -1043,6 +1159,129 @@ document.addEventListener('DOMContentLoaded', function () {
             editImageModal.show();
         });
     });
+
+    // Client-side size hint (the server remains the source of truth).
+    const maxUploadBytes = {$uploadMaxBytes};
+    ['imagesInput', 'replace_image_file'].forEach(function (id) {
+        const input = document.getElementById(id);
+        if (!input) return;
+        input.addEventListener('change', function () {
+            if (!input.files) return;
+            for (let i = 0; i < input.files.length; i++) {
+                if (input.files[i].size > maxUploadBytes) {
+                    alert('"' + input.files[i].name + '" exceeds the ' + (maxUploadBytes / 1048576).toFixed(1) + 'MB limit.');
+                    input.value = '';
+                    return;
+                }
+            }
+        });
+    });
+
+    // Image gallery: drag-and-drop plus accessible arrow reordering.
+    const gallery = document.getElementById('imageGalleryGrid');
+    const reorderForm = document.getElementById('reorderImagesForm');
+    if (gallery && reorderForm) {
+        const hiddenContainer = document.getElementById('orderedImageIds');
+        const orderStatus = document.getElementById('imageOrderStatus');
+        const wrappers = () => Array.from(gallery.querySelectorAll('.image-card-wrapper'));
+
+        function syncOrder(markDirty) {
+            const items = wrappers();
+            if (hiddenContainer) {
+                hiddenContainer.innerHTML = '';
+                items.forEach(function (wrapper) {
+                    const input = document.createElement('input');
+                    input.type = 'hidden';
+                    input.name = 'ordered_ids[]';
+                    input.value = wrapper.getAttribute('data-image-id');
+                    hiddenContainer.appendChild(input);
+                });
+            }
+            items.forEach(function (wrapper, index) {
+                const badge = wrapper.querySelector('.image-order-badge');
+                if (badge) badge.textContent = String(index + 1);
+                const up = wrapper.querySelector('.move-image-up');
+                const down = wrapper.querySelector('.move-image-down');
+                if (up) up.disabled = index === 0;
+                if (down) down.disabled = index === items.length - 1;
+            });
+            if (markDirty && orderStatus) {
+                orderStatus.textContent = 'Unsaved order - click "Save display order" to apply.';
+                orderStatus.classList.remove('text-muted');
+                orderStatus.classList.add('text-warning');
+            }
+        }
+
+        gallery.addEventListener('click', function (event) {
+            const button = event.target.closest('.move-image-up, .move-image-down');
+            if (!button) return;
+            const wrapper = button.closest('.image-card-wrapper');
+            if (!wrapper) return;
+            if (button.classList.contains('move-image-up')) {
+                const previous = wrapper.previousElementSibling;
+                if (previous) gallery.insertBefore(wrapper, previous);
+            } else {
+                const next = wrapper.nextElementSibling;
+                if (next) gallery.insertBefore(next, wrapper);
+            }
+            syncOrder(true);
+        });
+
+        let dragged = null;
+        wrappers().forEach(function (wrapper) {
+            wrapper.addEventListener('dragstart', function (event) {
+                dragged = wrapper;
+                wrapper.classList.add('opacity-50');
+                if (event.dataTransfer) {
+                    event.dataTransfer.effectAllowed = 'move';
+                    event.dataTransfer.setData('text/plain', wrapper.getAttribute('data-image-id'));
+                }
+            });
+            wrapper.addEventListener('dragend', function () {
+                wrapper.classList.remove('opacity-50');
+                dragged = null;
+            });
+            wrapper.addEventListener('dragover', function (event) {
+                if (!dragged || dragged === wrapper) return;
+                event.preventDefault();
+                if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
+            });
+            wrapper.addEventListener('drop', function (event) {
+                if (!dragged || dragged === wrapper) return;
+                event.preventDefault();
+                const rect = wrapper.getBoundingClientRect();
+                const after = event.clientX > rect.left + rect.width / 2;
+                gallery.insertBefore(dragged, after ? wrapper.nextElementSibling : wrapper);
+                syncOrder(true);
+            });
+        });
+
+        reorderForm.addEventListener('submit', function () {
+            if (orderStatus) {
+                orderStatus.textContent = 'Saving display order...';
+                orderStatus.classList.remove('text-warning');
+                orderStatus.classList.add('text-muted');
+            }
+        });
+
+        syncOrder(false);
+    }
+
+    // Modal: Replace Image
+    const replaceImageModalEl = document.getElementById('replaceImageModal');
+    if (replaceImageModalEl) {
+        const replaceImageModal = new bootstrap.Modal(replaceImageModalEl);
+        document.querySelectorAll('.replace-image-btn').forEach(btn => {
+            btn.addEventListener('click', function () {
+                document.getElementById('replace_image_id').value = this.getAttribute('data-id');
+                const current = document.getElementById('replace_image_current');
+                if (current) current.textContent = 'Replacing: ' + (this.getAttribute('data-alt') || 'product photo');
+                const fileInput = document.getElementById('replace_image_file');
+                if (fileInput) fileInput.value = '';
+                replaceImageModal.show();
+            });
+        });
+    }
 });
 </script>
 HTML;

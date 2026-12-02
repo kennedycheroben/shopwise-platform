@@ -341,7 +341,7 @@ final class StaffService
 
             $uStmt = $pdo->prepare("
                 UPDATE users 
-                SET first_name = :fn, last_name = :ln, role = :role, password_changed_at = NOW()
+                SET first_name = :fn, last_name = :ln, role = :role
                 WHERE id = :id
             ");
             $uStmt->execute([
@@ -426,7 +426,7 @@ final class StaffService
                 }
             }
 
-            $stmt = $pdo->prepare("UPDATE users SET status = :status, password_changed_at = NOW() WHERE id = :id");
+            $stmt = $pdo->prepare("UPDATE users SET status = :status WHERE id = :id");
             $stmt->execute([':status' => $targetStatus, ':id' => $id]);
 
             AuditLogger::log($actorId, 'staff_toggle_status', 'user', $id, [

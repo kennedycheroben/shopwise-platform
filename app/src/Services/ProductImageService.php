@@ -6,6 +6,7 @@ use App\Database\Database;
 use DomainException;
 use InvalidArgumentException;
 use PDO;
+use RuntimeException;
 
 class ProductImageService
 {
@@ -33,6 +34,33 @@ class ProductImageService
     }
 
     /**
+     * Ensure a product has exactly one primary image (when it has any images).
+     *
+     * Keeps the existing primary when one is already set, otherwise promotes the
+     * first image by sort order. Clears any accidental duplicate primaries.
+     */
+    private static function normalizePrimary(PDO $pdo, int $productId): void
+    {
+        $stmt = $pdo->prepare(
+            "SELECT id FROM product_images WHERE product_id = :pid
+             ORDER BY is_primary DESC, sort_order ASC, id ASC LIMIT 1"
+        );
+        $stmt->execute([':pid' => $productId]);
+        $keepId = $stmt->fetchColumn();
+
+        if ($keepId === false || $keepId === null) {
+            return;
+        }
+
+        $update = $pdo->prepare(
+            "UPDATE product_images
+             SET is_primary = CASE WHEN id = :keep THEN 1 ELSE 0 END
+             WHERE product_id = :pid"
+        );
+        $update->execute([':keep' => (int)$keepId, ':pid' => $productId]);
+    }
+
+    /**
      * Add uploaded images to product
      *
      * @param int $productId
@@ -45,6 +73,8 @@ class ProductImageService
      */
     public static function addImages(int $productId, array $files, ?string $color, ?string $altText, int $actorId, string $ip): array
     {
+        Permissions::require('products.edit', $actorId);
+
         $pdo = Database::getInstance();
         $pStmt = $pdo->prepare("SELECT id, name FROM products WHERE id = :id");
         $pStmt->execute([':id' => $productId]);
@@ -67,9 +97,16 @@ class ProductImageService
         $uploader = new ImageUploadService();
         $uploadResult = $uploader->uploadMultiple($files);
 
+        // Track every file written to disk so a failed database write can roll it back.
+        $uploadedPaths = array_map(
+            static fn(array $uploaded): string => (string)$uploaded['path'],
+            $uploadResult['success']
+        );
+
         $savedImages = [];
-        $pdo->beginTransaction();
         try {
+            $pdo->beginTransaction();
+
             // Check if product already has a primary image
             $primStmt = $pdo->prepare("SELECT COUNT(*) FROM product_images WHERE product_id = :pid AND is_primary = 1");
             $primStmt->execute([':pid' => $productId]);
@@ -111,6 +148,9 @@ class ProductImageService
                 ];
             }
 
+            // Guarantee exactly one primary whenever the product has images.
+            self::normalizePrimary($pdo, $productId);
+
             if (!empty($savedImages)) {
                 AuditLogger::log($actorId, 'upload_images', 'product_images', $productId, [
                     'count'  => count($savedImages),
@@ -125,7 +165,13 @@ class ProductImageService
                 'errors' => $uploadResult['errors'],
             ];
         } catch (\Throwable $e) {
-            $pdo->rollBack();
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            // The database rejected the write: remove the files we just created.
+            foreach ($uploadedPaths as $path) {
+                ImageUploadService::removeFiles($path);
+            }
             throw $e;
         }
     }
@@ -135,6 +181,8 @@ class ProductImageService
      */
     public static function setPrimary(int $productId, int $imageId, int $actorId, string $ip): bool
     {
+        Permissions::require('products.edit', $actorId);
+
         $image = self::find($imageId);
         if (!$image || (int)$image['product_id'] !== $productId) {
             throw new DomainException("Image does not belong to this product.");
@@ -150,6 +198,16 @@ class ProductImageService
             // Set target image to primary
             $setStmt = $pdo->prepare("UPDATE product_images SET is_primary = 1 WHERE id = :id AND product_id = :pid");
             $setStmt->execute([':id' => $imageId, ':pid' => $productId]);
+            if ($setStmt->rowCount() !== 1) {
+                throw new RuntimeException("Could not update the selected image. Please refresh and try again.");
+            }
+
+            // Defensive invariant check: exactly one primary must remain.
+            $checkStmt = $pdo->prepare("SELECT COUNT(*) FROM product_images WHERE product_id = :pid AND is_primary = 1");
+            $checkStmt->execute([':pid' => $productId]);
+            if ((int)$checkStmt->fetchColumn() !== 1) {
+                throw new RuntimeException("Primary image consistency check failed.");
+            }
 
             AuditLogger::log($actorId, 'set_primary', 'product_images', $imageId, [
                 'product_id' => $productId,
@@ -159,7 +217,9 @@ class ProductImageService
             $pdo->commit();
             return true;
         } catch (\Throwable $e) {
-            $pdo->rollBack();
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             throw $e;
         }
     }
@@ -169,26 +229,57 @@ class ProductImageService
      */
     public static function reorder(int $productId, array $orderedIds, int $actorId, string $ip): bool
     {
+        Permissions::require('products.edit', $actorId);
+
         $pdo = Database::getInstance();
+
+        $currentStmt = $pdo->prepare("SELECT id FROM product_images WHERE product_id = :pid ORDER BY sort_order ASC, id ASC");
+        $currentStmt->execute([':pid' => $productId]);
+        $currentIds = array_map('intval', $currentStmt->fetchAll(PDO::FETCH_COLUMN));
+
+        $requested = [];
+        foreach ($orderedIds as $id) {
+            if (!is_scalar($id) || (int)$id <= 0) {
+                throw new InvalidArgumentException("Invalid image order submitted.");
+            }
+            $requested[] = (int)$id;
+        }
+
+        if (count($requested) !== count(array_unique($requested))) {
+            throw new InvalidArgumentException("Image order contains duplicate images.");
+        }
+
+        // Require a complete, exact set so no image can be silently dropped or
+        // left with a duplicate sort position.
+        $sortedCurrent = $currentIds;
+        $sortedRequested = $requested;
+        sort($sortedCurrent);
+        sort($sortedRequested);
+        if ($sortedCurrent !== $sortedRequested) {
+            throw new InvalidArgumentException("Image order must include every image for this product exactly once.");
+        }
+
         $pdo->beginTransaction();
         try {
             $updateStmt = $pdo->prepare("UPDATE product_images SET sort_order = :sort WHERE id = :id AND product_id = :pid");
-            foreach ($orderedIds as $index => $id) {
+            foreach ($requested as $index => $id) {
                 $updateStmt->execute([
                     ':sort' => $index + 1,
-                    ':id'   => (int)$id,
+                    ':id'   => $id,
                     ':pid'  => $productId,
                 ]);
             }
 
             AuditLogger::log($actorId, 'reorder', 'product_images', $productId, [
-                'ordered_ids' => $orderedIds,
+                'ordered_ids' => $requested,
             ], $ip);
 
             $pdo->commit();
             return true;
         } catch (\Throwable $e) {
-            $pdo->rollBack();
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             throw $e;
         }
     }
@@ -198,6 +289,8 @@ class ProductImageService
      */
     public static function update(int $productId, int $imageId, array $data, int $actorId, string $ip): bool
     {
+        Permissions::require('products.edit', $actorId);
+
         $image = self::find($imageId);
         if (!$image || (int)$image['product_id'] !== $productId) {
             throw new DomainException("Image does not belong to this product.");
@@ -259,30 +352,12 @@ class ProductImageService
             // Delete record
             $delStmt = $pdo->prepare("DELETE FROM product_images WHERE id = :id AND product_id = :pid");
             $delStmt->execute([':id' => $imageId, ':pid' => $productId]);
-
-            // If the primary image was deleted, promote the next image automatically
-            if ($wasPrimary) {
-                $nextStmt = $pdo->prepare("SELECT id FROM product_images WHERE product_id = :pid ORDER BY sort_order ASC, id ASC LIMIT 1");
-                $nextStmt->execute([':pid' => $productId]);
-                $nextId = $nextStmt->fetchColumn();
-                if ($nextId) {
-                    $promStmt = $pdo->prepare("UPDATE product_images SET is_primary = 1 WHERE id = :id");
-                    $promStmt->execute([':id' => $nextId]);
-                }
+            if ($delStmt->rowCount() !== 1) {
+                throw new RuntimeException("Image could not be deleted. Please refresh and try again.");
             }
 
-            // Remove files from disk if stored in uploads/
-            if (str_starts_with($image['path'], 'uploads/')) {
-                $mainPath = dirname(__DIR__, 3) . '/public/' . $image['path'];
-                if (file_exists($mainPath)) {
-                    unlink($mainPath);
-                }
-                // Also check thumbnail path
-                $thumbPath = preg_replace('/(\.[a-zA-Z0-9]+)$/', '_thumb$1', $mainPath);
-                if (file_exists($thumbPath)) {
-                    unlink($thumbPath);
-                }
-            }
+            // Promote the next image (or repair a missing/duplicate primary).
+            self::normalizePrimary($pdo, $productId);
 
             AuditLogger::log($actorId, 'delete', 'product_images', $imageId, [
                 'product_id'  => $productId,
@@ -291,10 +366,79 @@ class ProductImageService
             ], $ip);
 
             $pdo->commit();
-            return true;
         } catch (\Throwable $e) {
-            $pdo->rollBack();
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             throw $e;
         }
+
+        // Only remove files once the database transaction has committed. If the
+        // commit failed above, the row still exists and its files must remain.
+        ImageUploadService::removeFiles($image['path']);
+
+        return true;
+    }
+
+    /**
+     * Replace an existing image's file while preserving its metadata, colour tag,
+     * sort position and primary status.
+     *
+     * The new file is written first. If the database update fails the new file is
+     * removed and the original file is left untouched. The old file is only
+     * removed after a successful commit.
+     */
+    public static function replace(int $productId, int $imageId, array $file, int $actorId, string $ip): array
+    {
+        Permissions::require('products.edit', $actorId);
+
+        $image = self::find($imageId);
+        if (!$image || (int)$image['product_id'] !== $productId) {
+            throw new DomainException("Image does not belong to this product.");
+        }
+
+        $uploader = new ImageUploadService();
+        $uploaded = $uploader->upload($file);
+        $newPath = (string)$uploaded['path'];
+
+        $pdo = Database::getInstance();
+        try {
+            $pdo->beginTransaction();
+
+            $stmt = $pdo->prepare("UPDATE product_images SET path = :path WHERE id = :id AND product_id = :pid");
+            $stmt->execute([
+                ':path' => $newPath,
+                ':id'   => $imageId,
+                ':pid'  => $productId,
+            ]);
+            if ($stmt->rowCount() !== 1) {
+                throw new RuntimeException("Image replacement could not be saved. Please refresh and try again.");
+            }
+
+            AuditLogger::log($actorId, 'replace_image', 'product_images', $imageId, [
+                'product_id' => $productId,
+                'old_path'   => $image['path'],
+                'new_path'   => $newPath,
+            ], $ip);
+
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            // Database rejected the change: discard the new file, keep the old one.
+            ImageUploadService::removeFiles($newPath);
+            throw $e;
+        }
+
+        // Commit succeeded: the old file is now safe to remove.
+        if ($image['path'] !== $newPath) {
+            ImageUploadService::removeFiles($image['path']);
+        }
+
+        return [
+            'path'       => $newPath,
+            'thumb_path' => $uploaded['thumb_path'] ?? null,
+        ];
     }
 }

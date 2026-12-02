@@ -61,7 +61,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             OrderService::addInternalNote($orderId, $note, $actorId, $ip);
             flash_set('success', "Internal note recorded in order timeline.");
         } elseif ($action === 'check_mpesa_status') {
-            Permissions::require('orders.manage');
+            Permissions::require('orders.mark_as_paid');
             // Rate limit: 1 check per 10 seconds per order
             $rateKey = 'admin_check_mpesa_' . $orderId;
             if (isset($_SESSION[$rateKey]) && (time() - $_SESSION[$rateKey] < 10)) {
@@ -88,9 +88,13 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
             if ($queryRes['success']) {
                 $raw = $queryRes['raw'] ?? [];
-                $receipt = $raw['MpesaReceiptNumber'] ?? ('QRC' . substr($paymentAttempt['checkout_request_id'], -7));
-                OrderService::transitionToPaid($orderId, $receipt, json_encode($raw), $ip);
-                flash_set('success', "M-Pesa payment confirmed! Order transitioned to Paid (Receipt: {$receipt}).");
+                $receipt = trim((string)($raw['MpesaReceiptNumber'] ?? ''));
+                if ($receipt === '') {
+                    flash_set('warning', 'M-Pesa reported success but did not return a receipt number. The order was left unchanged for manual reconciliation.');
+                } else {
+                    OrderService::transitionToPaid($orderId, $receipt, json_encode($raw), $ip);
+                    flash_set('success', "M-Pesa payment confirmed! Order transitioned to Paid (Receipt: {$receipt}).");
+                }
             } else {
                 $desc = $queryRes['result_desc'] ?: ($queryRes['message'] ?? 'Transaction still pending or not completed.');
                 flash_set('info', "M-Pesa Query Status: " . $desc);
@@ -108,10 +112,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 $pageTitle = 'Order #' . $order['order_number'];
 $activeGroup = 'sales';
 
-$isAdmin = ($currentUser['role'] ?? '') === 'admin';
+$isAdmin = Permissions::can('payments.view');
 $canManage = Permissions::can('orders.manage');
 $canRefund = Permissions::can('orders.refund');
 $canMarkPaid = Permissions::can('orders.mark_as_paid');
+$canInvoice = Permissions::can('orders.invoice');
+$canPackingSlip = Permissions::can('orders.packing_slip');
 
 require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
 ?>
@@ -131,12 +137,16 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                 </nav>
             </div>
             <div class="d-flex flex-wrap gap-2">
+                <?php if ($canInvoice): ?>
                 <a href="<?= e(url('admin/orders/invoice.php?id=' . $order['id'])) ?>" target="_blank" class="btn btn-outline-secondary btn-sm">
                     <i class="bi bi-printer me-1"></i> Print Invoice
                 </a>
+                <?php endif; ?>
+                <?php if ($canPackingSlip): ?>
                 <a href="<?= e(url('admin/orders/packing-slip.php?id=' . $order['id'])) ?>" target="_blank" class="btn btn-outline-secondary btn-sm">
                     <i class="bi bi-box-seam me-1"></i> Packing Slip
                 </a>
+                <?php endif; ?>
                 <a href="<?= e(url('admin/orders/')) ?>" class="btn btn-light btn-sm border">
                     <i class="bi bi-arrow-left me-1"></i> Back to Orders
                 </a>
@@ -382,7 +392,7 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                         Payments & M-Pesa Transactions
                     </h5>
                     <div class="d-flex align-items-center gap-2">
-                        <?php if ($canManage && in_array($order['status'], ['pending_payment'], true)): ?>
+                        <?php if ($canMarkPaid && in_array($order['status'], ['pending_payment'], true)): ?>
                             <form method="POST" action="<?= e(url('admin/orders/detail.php?id=' . $order['id'])) ?>" class="d-inline">
                                 <?= csrf_field() ?>
                                 <input type="hidden" name="action" value="check_mpesa_status">

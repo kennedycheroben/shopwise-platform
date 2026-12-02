@@ -495,22 +495,12 @@ class ProductService
                                      WHERE pv.product_id = :id");
             $movStmt->execute([':id' => $id]);
 
-            // Delete associated product images from disk
+            // Collect image paths now, but only delete the physical files after the
+            // database transaction commits. This keeps disk and database consistent
+            // if the delete or commit fails.
             $imgStmt = $pdo->prepare("SELECT path FROM product_images WHERE product_id = :id");
             $imgStmt->execute([':id' => $id]);
             $images = $imgStmt->fetchAll(PDO::FETCH_COLUMN);
-            foreach ($images as $imgPath) {
-                if (str_starts_with($imgPath, 'uploads/')) {
-                    $full = dirname(__DIR__, 3) . '/public/' . $imgPath;
-                    if (file_exists($full)) {
-                        unlink($full);
-                    }
-                    $thumb = preg_replace('/(\.[a-zA-Z0-9]+)$/', '_thumb$1', $full);
-                    if (file_exists($thumb)) {
-                        unlink($thumb);
-                    }
-                }
-            }
 
             // Delete product (cascades to product_variants and product_images)
             $delStmt = $pdo->prepare("DELETE FROM products WHERE id = :id");
@@ -522,10 +512,17 @@ class ProductService
             ], $ip);
 
             $pdo->commit();
-            return true;
         } catch (\Throwable $e) {
-            $pdo->rollBack();
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
             throw $e;
         }
+
+        foreach ($images as $imgPath) {
+            ImageUploadService::removeFiles($imgPath);
+        }
+
+        return true;
     }
 }

@@ -234,7 +234,7 @@ final class WishlistService
         $pdo = Database::getInstance();
         $stmt = $pdo->prepare("
             SELECT w.id as wishlist_id, w.created_at as wishlisted_at,
-                   p.id, p.name as title, p.name, p.slug, p.base_price, p.is_active,
+                   p.id AS product_id, p.name as title, p.name, p.slug, p.base_price, p.is_active,
                    c.name as category_name, c.slug as category_slug,
                    (
                        SELECT pi.path
@@ -244,27 +244,32 @@ final class WishlistService
                        LIMIT 1
                    ) as primary_image,
                    (
-                       SELECT MIN(pv.price) 
-                       FROM product_variants pv 
+                       SELECT MIN(COALESCE(pv.price_override, p.base_price))
+                       FROM product_variants pv
                        WHERE pv.product_id = p.id AND pv.is_active = 1
                    ) as min_variant_price,
                    (
-                       SELECT MAX(pv.price) 
-                       FROM product_variants pv 
+                       SELECT MAX(COALESCE(pv.price_override, p.base_price))
+                       FROM product_variants pv
                        WHERE pv.product_id = p.id AND pv.is_active = 1
                    ) as max_variant_price,
                    (
-                       SELECT SUM(pv.stock_qty) 
-                       FROM product_variants pv 
+                       SELECT COUNT(*)
+                       FROM product_variants pv
                        WHERE pv.product_id = p.id AND pv.is_active = 1
-                   ) as total_stock,
+                   ) as variant_count,
                    (
-                       SELECT pv.id 
-                       FROM product_variants pv 
-                       WHERE pv.product_id = p.id AND pv.is_active = 1 AND pv.stock_qty > 0 
-                       ORDER BY pv.price ASC 
+                       SELECT COALESCE(SUM(pv.stock_qty), 0)
+                       FROM product_variants pv
+                       WHERE pv.product_id = p.id AND pv.is_active = 1
+                   ) as in_stock,
+                   (
+                       SELECT pv.id
+                       FROM product_variants pv
+                       WHERE pv.product_id = p.id AND pv.is_active = 1 AND pv.stock_qty > 0
+                       ORDER BY COALESCE(pv.price_override, p.base_price) ASC
                        LIMIT 1
-                   ) as default_variant_id
+                   ) as first_variant_id
             FROM wishlists w
             JOIN products p ON p.id = w.product_id
             LEFT JOIN categories c ON c.id = p.category_id

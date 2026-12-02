@@ -18,7 +18,7 @@ include __DIR__ . '/partials/breadcrumbs.php';
 include __DIR__ . '/partials/flash.php';
 
 $orderNumber = $order['order_number'] ?? '';
-$totalKes = (int)round((float)($order['total_amount'] ?? 0));
+$totalKes = (int)round((float)($order['total'] ?? 0));
 $phone = $payment['phone_number'] ?? $order['phone'] ?? '';
 $expiresAt = $order['expires_at'] ?? '';
 $isPaid = ($order['payment_status'] ?? '') === 'paid';
