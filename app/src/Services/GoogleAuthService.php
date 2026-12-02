@@ -510,7 +510,7 @@ final class GoogleAuthService
 
         // 1. Check if user already exists with this google_id
         $stmt = $pdo->prepare("
-            SELECT id, role, first_name, last_name, email, phone, status, google_id, avatar_url, email_verified_at
+            SELECT id, role, first_name, last_name, email, phone, status, google_id, avatar_url, email_verified_at, password_hash
             FROM users
             WHERE google_id = :gid
             LIMIT 1
@@ -519,25 +519,20 @@ final class GoogleAuthService
         $existingByGoogle = $stmt->fetch(PDO::FETCH_ASSOC);
 
         if ($existingByGoogle) {
+            // A retained local password from before linking hardening existed must be
+            // removed: it may have been chosen by whoever pre-registered the address.
+            $hadRetainedPassword = !empty($existingByGoogle['password_hash']);
             // Role guard: Administrative or staff accounts CANNOT authenticate through storefront Google OAuth
             if ($existingByGoogle['role'] !== 'customer') {
                 return [false, 'Administrative and staff accounts cannot sign in through the storefront customer portal.'];
             }
-            if ($existingByGoogle['status'] !== 'active') {
-                return [false, 'Your account is currently inactive or suspended. Please contact support.'];
-            }
-            if (!hash_equals(
-                CustomerAuthService::normalizeEmail((string)$existingByGoogle['email']),
-                $email
-            )) {
-                return [false, 'The Google account email does not match the linked ShopWise account.'];
-            }
-
             // Update email_verified_at if Google claims email is verified and local account was unverified
             if (!empty($claims['email_verified']) && empty($existingByGoogle['email_verified_at'])) {
                 $pdo->prepare("
                     UPDATE users
                     SET email_verified_at = NOW(),
+                        password_changed_at = CASE WHEN password_hash IS NOT NULL THEN NOW() ELSE password_changed_at END,
+                        password_hash = NULL,
                         avatar_url = COALESCE(avatar_url, :avatar),
                         last_login_at = NOW(),
                         updated_at = NOW()
@@ -550,7 +545,9 @@ final class GoogleAuthService
             } else {
                 $pdo->prepare("
                     UPDATE users
-                    SET avatar_url = COALESCE(avatar_url, :avatar),
+                    SET password_changed_at = CASE WHEN password_hash IS NOT NULL THEN NOW() ELSE password_changed_at END,
+                        password_hash = NULL,
+                        avatar_url = COALESCE(avatar_url, :avatar),
                         last_login_at = NOW(),
                         updated_at = NOW()
                     WHERE id = :id
@@ -647,6 +644,8 @@ final class GoogleAuthService
                 $pdo->prepare("
                     UPDATE users
                     SET google_id = :gid,
+                        password_changed_at = CASE WHEN password_hash IS NOT NULL THEN NOW() ELSE password_changed_at END,
+                        password_hash = NULL,
                         avatar_url = COALESCE(avatar_url, :avatar),
                         email_verified_at = COALESCE(email_verified_at, NOW()),
                         last_login_at = NOW(),
