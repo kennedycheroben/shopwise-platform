@@ -59,6 +59,13 @@ class ProductService
             $params[':cat_id'] = (int)$filters['category_id'];
         }
 
+        // Featured filter
+        if (($filters['featured'] ?? '') === 'yes') {
+            $where[] = "p.is_featured = 1";
+        } elseif (($filters['featured'] ?? '') === 'no') {
+            $where[] = "p.is_featured = 0";
+        }
+
         // Stock status filter
         if (!empty($filters['stock_status'])) {
             if ($filters['stock_status'] === 'out_of_stock') {
@@ -465,6 +472,125 @@ class ProductService
         ], $ip);
 
         return true;
+    }
+
+    /**
+     * Normalise a list of product IDs submitted by a bulk action.
+     */
+    private static function normalizeIds(array $ids): array
+    {
+        $clean = [];
+        foreach ($ids as $id) {
+            $id = (int)$id;
+            if ($id > 0) {
+                $clean[$id] = $id;
+            }
+        }
+        return array_values($clean);
+    }
+
+    /**
+     * Apply active/featured flags to a set of products in one transaction.
+     * A null flag leaves that field unchanged.
+     */
+    public static function bulkSetFlags(array $ids, ?int $isActive, ?int $isFeatured, int $actorId, string $ip): int
+    {
+        Permissions::require('products.edit', $actorId);
+
+        $ids = self::normalizeIds($ids);
+        if (empty($ids)) {
+            throw new InvalidArgumentException("Please select at least one product.");
+        }
+        if (count($ids) > 200) {
+            throw new InvalidArgumentException("Please select no more than 200 products per bulk action.");
+        }
+
+        $pdo = Database::getInstance();
+        $pdo->beginTransaction();
+        try {
+            $stmt = $pdo->prepare(
+                "UPDATE products
+                 SET is_active = COALESCE(:is_active, is_active),
+                     is_featured = COALESCE(:is_featured, is_featured)
+                 WHERE id = :id AND deleted_at IS NULL"
+            );
+
+            $updated = 0;
+            foreach ($ids as $id) {
+                $stmt->execute([
+                    ':is_active'   => $isActive,
+                    ':is_featured' => $isFeatured,
+                    ':id'          => $id,
+                ]);
+                if ($stmt->rowCount() > 0) {
+                    $updated++;
+                    AuditLogger::log($actorId, 'bulk_update', 'product', $id, [
+                        'is_active'   => $isActive,
+                        'is_featured' => $isFeatured,
+                    ], $ip);
+                }
+            }
+
+            $pdo->commit();
+            return $updated;
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Soft-delete a set of products. Each deletion is audited individually.
+     */
+    public static function bulkSoftDelete(array $ids, int $actorId, string $ip): int
+    {
+        Permissions::require('products.delete', $actorId);
+
+        $ids = self::normalizeIds($ids);
+        if (empty($ids)) {
+            throw new InvalidArgumentException("Please select at least one product.");
+        }
+        if (count($ids) > 200) {
+            throw new InvalidArgumentException("Please select no more than 200 products per bulk action.");
+        }
+
+        $count = 0;
+        foreach ($ids as $id) {
+            $product = self::find($id);
+            if ($product && empty($product['deleted_at'])) {
+                self::softDelete($id, $actorId, $ip);
+                $count++;
+            }
+        }
+        return $count;
+    }
+
+    /**
+     * Restore a set of soft-deleted products. Each restore is audited individually.
+     */
+    public static function bulkRestore(array $ids, int $actorId, string $ip): int
+    {
+        Permissions::require('products.delete', $actorId);
+
+        $ids = self::normalizeIds($ids);
+        if (empty($ids)) {
+            throw new InvalidArgumentException("Please select at least one product.");
+        }
+        if (count($ids) > 200) {
+            throw new InvalidArgumentException("Please select no more than 200 products per bulk action.");
+        }
+
+        $count = 0;
+        foreach ($ids as $id) {
+            $product = self::find($id);
+            if ($product && !empty($product['deleted_at'])) {
+                self::restore($id, $actorId, $ip);
+                $count++;
+            }
+        }
+        return $count;
     }
 
     /**

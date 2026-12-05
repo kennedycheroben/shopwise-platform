@@ -26,7 +26,7 @@ class CatalogService
      */
     public function getActiveCategoriesMap(): array
     {
-        $stmt = $this->pdo->query("SELECT id, name, slug, parent_id, sort_order, is_active FROM categories ORDER BY sort_order ASC, name ASC");
+        $stmt = $this->pdo->query("SELECT id, name, slug, description, image, parent_id, sort_order, is_active FROM categories ORDER BY sort_order ASC, name ASC");
         $all = [];
         while ($row = $stmt->fetch()) {
             $all[(int)$row['id']] = $row;

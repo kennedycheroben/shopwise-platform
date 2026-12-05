@@ -360,6 +360,81 @@ class CategoryService
     }
 
     /**
+     * Upload (or replace) a category image.
+     *
+     * The new file is written first, then the database row is updated. If the
+     * database write fails the new file is removed and the previous image kept.
+     * The old file is only deleted after a successful database update.
+     */
+    public static function uploadImage(int $id, array $file, int $actorId, string $ip): array
+    {
+        Permissions::require('categories.manage', $actorId);
+
+        $category = self::find($id);
+        if (!$category) {
+            throw new DomainException("Category not found.");
+        }
+
+        $config = require dirname(__DIR__, 2) . '/config/config.php';
+        $baseDir = $config['uploads']['categories_path']
+            ?? (dirname(__DIR__, 3) . '/public/uploads/categories');
+
+        $uploader = new ImageUploadService($baseDir);
+        $uploaded = $uploader->upload($file);
+        $newPath = (string)$uploaded['path'];
+
+        $pdo = Database::getInstance();
+        try {
+            $stmt = $pdo->prepare("UPDATE categories SET image = :image WHERE id = :id");
+            $stmt->execute([':image' => $newPath, ':id' => $id]);
+        } catch (\Throwable $e) {
+            ImageUploadService::removeFiles($newPath);
+            throw $e;
+        }
+
+        $oldPath = $category['image'] ?? null;
+        if (!empty($oldPath) && $oldPath !== $newPath) {
+            ImageUploadService::removeFiles($oldPath);
+        }
+
+        AuditLogger::log($actorId, 'upload_image', 'category', $id, [
+            'old_path' => $oldPath,
+            'new_path' => $newPath,
+        ], $ip);
+
+        return $uploaded;
+    }
+
+    /**
+     * Remove a category image, leaving the category itself intact.
+     */
+    public static function removeImage(int $id, int $actorId, string $ip): bool
+    {
+        Permissions::require('categories.manage', $actorId);
+
+        $category = self::find($id);
+        if (!$category) {
+            throw new DomainException("Category not found.");
+        }
+
+        $oldPath = $category['image'] ?? null;
+
+        $pdo = Database::getInstance();
+        $stmt = $pdo->prepare("UPDATE categories SET image = NULL WHERE id = :id");
+        $stmt->execute([':id' => $id]);
+
+        if (!empty($oldPath)) {
+            ImageUploadService::removeFiles($oldPath);
+        }
+
+        AuditLogger::log($actorId, 'remove_image', 'category', $id, [
+            'path' => $oldPath,
+        ], $ip);
+
+        return true;
+    }
+
+    /**
      * Delete category
      */
     public static function delete(int $id, int $actorId, string $ip): bool
@@ -389,6 +464,11 @@ class CategoryService
 
         $stmt = $pdo->prepare("DELETE FROM categories WHERE id = :id");
         $stmt->execute([':id' => $id]);
+
+        // Remove the category image only after the row is gone.
+        if (!empty($category['image'])) {
+            ImageUploadService::removeFiles($category['image']);
+        }
 
         AuditLogger::log($actorId, 'delete', 'category', $id, [
             'name' => $category['name'],

@@ -85,11 +85,24 @@ function product_image_url(?string $path, string $default = 'assets/img/product/
     if (str_starts_with($path, 'http://') || str_starts_with($path, 'https://')) {
         return $path;
     }
-    $cleanPath = ltrim($path, '/');
-    $publicDir = dirname(__DIR__, 2) . '/public';
-    if (!file_exists($publicDir . '/' . $cleanPath)) {
+    $cleanPath = ltrim(str_replace('\\', '/', $path), '/');
+    if ($cleanPath === '' || str_contains($cleanPath, '..')) {
         return asset($default);
     }
+
+    $publicDir = dirname(__DIR__, 3) . '/public';
+    $absolute = realpath($publicDir . '/' . $cleanPath);
+    $publicReal = realpath($publicDir);
+    if ($absolute === false || $publicReal === false) {
+        return asset($default);
+    }
+
+    $absoluteNormalized = str_replace('\\', '/', $absolute);
+    $publicNormalized = rtrim(str_replace('\\', '/', $publicReal), '/') . '/';
+    if (!str_starts_with($absoluteNormalized, $publicNormalized)) {
+        return asset($default);
+    }
+
     return asset($cleanPath);
 }
 
