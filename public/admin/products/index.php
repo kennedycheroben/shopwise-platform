@@ -42,6 +42,42 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             Permissions::require('products.delete');
             ProductService::hardDelete($productId, $actorId, $ip);
             flash_set('success', 'Product permanently deleted.');
+        } elseif ($action === 'bulk') {
+            $ids = $_POST['ids'] ?? [];
+            if (!is_array($ids) || empty($ids)) {
+                throw new \InvalidArgumentException('Please select at least one product.');
+            }
+
+            $bulkAction = $_POST['bulk_action'] ?? '';
+            $count = 0;
+            switch ($bulkAction) {
+                case 'activate':
+                    $count = ProductService::bulkSetFlags($ids, 1, null, $actorId, $ip);
+                    flash_set('success', "{$count} product(s) activated.");
+                    break;
+                case 'deactivate':
+                    $count = ProductService::bulkSetFlags($ids, 0, null, $actorId, $ip);
+                    flash_set('success', "{$count} product(s) deactivated.");
+                    break;
+                case 'feature':
+                    $count = ProductService::bulkSetFlags($ids, null, 1, $actorId, $ip);
+                    flash_set('success', "{$count} product(s) marked as featured.");
+                    break;
+                case 'unfeature':
+                    $count = ProductService::bulkSetFlags($ids, null, 0, $actorId, $ip);
+                    flash_set('success', "{$count} product(s) removed from featured.");
+                    break;
+                case 'soft_delete':
+                    $count = ProductService::bulkSoftDelete($ids, $actorId, $ip);
+                    flash_set('success', "{$count} product(s) moved to trash.");
+                    break;
+                case 'restore':
+                    $count = ProductService::bulkRestore($ids, $actorId, $ip);
+                    flash_set('success', "{$count} product(s) restored.");
+                    break;
+                default:
+                    throw new \InvalidArgumentException('Please choose a valid bulk action.');
+            }
         }
     } catch (\Throwable $e) {
         flash_set('error', $e->getMessage());
@@ -57,6 +93,7 @@ $filters = [
     'search'       => trim($_GET['search'] ?? ''),
     'category_id'  => !empty($_GET['category_id']) ? (int)$_GET['category_id'] : null,
     'status'       => trim($_GET['status'] ?? 'all'),
+    'featured'     => trim($_GET['featured'] ?? ''),
     'stock_status' => trim($_GET['stock_status'] ?? ''),
     'sort'         => trim($_GET['sort'] ?? 'created'),
     'order'        => trim($_GET['order'] ?? 'desc'),
@@ -117,7 +154,7 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
         <div class="card-body py-3">
             <form action="<?= e(url('admin/products/')) ?>" method="GET" class="row g-2 align-items-center">
                 <!-- Search -->
-                <div class="col-12 col-md-4">
+                <div class="col-12 col-lg-3">
                     <div class="input-group">
                         <span class="input-group-text bg-transparent text-muted"><i class="bi bi-search"></i></span>
                         <input type="text" name="search" class="form-control" placeholder="Search by name, SKU, or slug..." value="<?= e($filters['search']) ?>">
@@ -125,7 +162,7 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                 </div>
 
                 <!-- Category Filter -->
-                <div class="col-6 col-md-2">
+                <div class="col-6 col-lg-2">
                     <select name="category_id" class="form-select">
                         <option value="">All Categories</option>
                         <?php foreach ($categories as $cat): ?>
@@ -137,7 +174,7 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                 </div>
 
                 <!-- Status Filter -->
-                <div class="col-6 col-md-2">
+                <div class="col-6 col-lg-2">
                     <select name="status" class="form-select">
                         <option value="all" <?= $filters['status'] === 'all' ? 'selected' : '' ?>>All Status</option>
                         <option value="active" <?= $filters['status'] === 'active' ? 'selected' : '' ?>>Active</option>
@@ -146,18 +183,27 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                     </select>
                 </div>
 
+                <!-- Featured Filter -->
+                <div class="col-6 col-lg-2">
+                    <select name="featured" class="form-select">
+                        <option value="" <?= empty($filters['featured']) ? 'selected' : '' ?>>All Products</option>
+                        <option value="yes" <?= $filters['featured'] === 'yes' ? 'selected' : '' ?>>Featured Only</option>
+                        <option value="no" <?= $filters['featured'] === 'no' ? 'selected' : '' ?>>Not Featured</option>
+                    </select>
+                </div>
+
                 <!-- Stock Filter -->
-                <div class="col-6 col-md-2">
+                <div class="col-6 col-lg-1">
                     <select name="stock_status" class="form-select">
                         <option value="" <?= empty($filters['stock_status']) ? 'selected' : '' ?>>All Stock</option>
-                        <option value="in_stock" <?= $filters['stock_status'] === 'in_stock' ? 'selected' : '' ?>>In Stock (>5)</option>
-                        <option value="low_stock" <?= $filters['stock_status'] === 'low_stock' ? 'selected' : '' ?>>Low Stock (1-5)</option>
-                        <option value="out_of_stock" <?= $filters['stock_status'] === 'out_of_stock' ? 'selected' : '' ?>>Out of Stock (0)</option>
+                        <option value="in_stock" <?= $filters['stock_status'] === 'in_stock' ? 'selected' : '' ?>>In Stock</option>
+                        <option value="low_stock" <?= $filters['stock_status'] === 'low_stock' ? 'selected' : '' ?>>Low</option>
+                        <option value="out_of_stock" <?= $filters['stock_status'] === 'out_of_stock' ? 'selected' : '' ?>>Out</option>
                     </select>
                 </div>
 
                 <!-- Action Buttons -->
-                <div class="col-6 col-md-2 d-flex gap-2">
+                <div class="col-12 col-lg-2 d-flex gap-2">
                     <button type="submit" class="btn btn-outline-primary w-100">Filter</button>
                     <a href="<?= e(url('admin/products/')) ?>" class="btn btn-outline-secondary" title="Reset Filters"><i class="bi bi-arrow-counterclockwise"></i></a>
                 </div>
@@ -195,11 +241,36 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
             </div>
         </div>
 
+        <?php if (!empty($products) && (Permissions::can('products.edit') || Permissions::can('products.delete'))): ?>
+            <div class="card-body border-top py-2">
+                <form id="bulkProductsForm" action="<?= e(url('admin/products/')) ?>" method="POST" class="d-flex flex-wrap align-items-center gap-2">
+                    <?= csrf_field() ?>
+                    <input type="hidden" name="action" value="bulk">
+                    <input type="hidden" name="redirect_query" value="<?= e($currentQuery) ?>">
+                    <span class="text-muted small" id="bulkSelectionCount" aria-live="polite">0 selected</span>
+                    <select name="bulk_action" id="bulkActionSelect" class="form-select form-select-sm" style="width: auto;" required>
+                        <option value="">Bulk action...</option>
+                        <?php if (Permissions::can('products.edit')): ?>
+                            <option value="activate">Activate</option>
+                            <option value="deactivate">Deactivate</option>
+                            <option value="feature">Mark as featured</option>
+                            <option value="unfeature">Remove from featured</option>
+                        <?php endif; ?>
+                        <?php if (Permissions::can('products.delete')): ?>
+                            <option value="soft_delete">Move to trash</option>
+                            <option value="restore">Restore from trash</option>
+                        <?php endif; ?>
+                    </select>
+                    <button type="submit" class="btn btn-outline-primary btn-sm" id="bulkApplyBtn" disabled>Apply to selected</button>
+                </form>
+            </div>
+        <?php endif; ?>
+
         <div class="card-body p-0">
             <?php if (empty($products)): ?>
                 <div class="text-center py-5">
                     <i class="bi bi-box-seam text-muted" style="font-size: 3rem;"></i>
-                    <?php if (!empty($filters['search']) || !empty($filters['category_id']) || $filters['status'] !== 'all' || !empty($filters['stock_status'])): ?>
+                    <?php if (!empty($filters['search']) || !empty($filters['category_id']) || $filters['status'] !== 'all' || !empty($filters['stock_status']) || !empty($filters['featured'])): ?>
                         <h5 class="mt-3">No products match your filter criteria</h5>
                         <p class="text-muted">Try adjusting your search terms or clearing active filters.</p>
                         <a href="<?= e(url('admin/products/')) ?>" class="btn btn-outline-secondary btn-sm">Clear All Filters</a>
@@ -218,6 +289,9 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                     <table class="table table-hover align-middle mb-0">
                         <thead class="table-light">
                             <tr>
+                                <th style="width: 36px;">
+                                    <input type="checkbox" class="form-check-input" id="selectAllProducts" aria-label="Select all products on this page">
+                                </th>
                                 <th style="width: 60px;">Image</th>
                                 <th>Product Details</th>
                                 <th>Category</th>
@@ -230,6 +304,9 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                         <tbody>
                             <?php foreach ($products as $prod): ?>
                                 <tr class="<?= !empty($prod['deleted_at']) ? 'table-light text-muted' : '' ?>">
+                                    <td>
+                                        <input type="checkbox" class="form-check-input product-select" name="ids[]" value="<?= (int)$prod['id'] ?>" form="bulkProductsForm" aria-label="Select <?= e($prod['name']) ?>">
+                                    </td>
                                     <td>
                                         <div style="width: 44px; height: 44px; border-radius: var(--radius-sm); overflow: hidden; background: var(--background-color); display: flex; align-items: center; justify-content: center; border: 1px solid var(--border-color);">
                                             <img src="<?= e(product_image_url($prod['primary_image'])) ?>" 
@@ -375,4 +452,64 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
 </div>
 
 <?php
+$pageScripts = <<<HTML
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const selectAll = document.getElementById('selectAllProducts');
+    const checkboxes = Array.from(document.querySelectorAll('.product-select'));
+    const countLabel = document.getElementById('bulkSelectionCount');
+    const applyBtn = document.getElementById('bulkApplyBtn');
+    const actionSelect = document.getElementById('bulkActionSelect');
+    const bulkForm = document.getElementById('bulkProductsForm');
+
+    if (!bulkForm) return;
+
+    function refreshBulkState() {
+        const selected = checkboxes.filter(function (cb) { return cb.checked; }).length;
+        if (countLabel) countLabel.textContent = selected + ' selected';
+        if (applyBtn) applyBtn.disabled = selected === 0;
+        if (selectAll) {
+            selectAll.checked = selected > 0 && selected === checkboxes.length;
+            selectAll.indeterminate = selected > 0 && selected < checkboxes.length;
+        }
+    }
+
+    if (selectAll) {
+        selectAll.addEventListener('change', function () {
+            checkboxes.forEach(function (cb) { cb.checked = selectAll.checked; });
+            refreshBulkState();
+        });
+    }
+
+    checkboxes.forEach(function (cb) {
+        cb.addEventListener('change', refreshBulkState);
+    });
+
+    bulkForm.addEventListener('submit', function (event) {
+        const selected = checkboxes.filter(function (cb) { return cb.checked; }).length;
+        if (selected === 0) {
+            event.preventDefault();
+            alert('Please select at least one product.');
+            return;
+        }
+        if (!actionSelect.value) {
+            event.preventDefault();
+            alert('Please choose a bulk action.');
+            return;
+        }
+        if (actionSelect.value === 'soft_delete' && !confirm('Move ' + selected + ' selected product(s) to trash?')) {
+            event.preventDefault();
+            return;
+        }
+        if (applyBtn) {
+            applyBtn.disabled = true;
+            applyBtn.textContent = 'Applying...';
+        }
+    });
+
+    refreshBulkState();
+});
+</script>
+HTML;
+
 require dirname(__DIR__, 3) . '/app/views/admin/footer.php';

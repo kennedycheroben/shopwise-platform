@@ -41,6 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     $action = $_POST['action'] ?? '';
+    $isAjax = (($_SERVER['HTTP_X_REQUESTED_WITH'] ?? '') === 'XMLHttpRequest');
 
     try {
         // --- Action: Update Product Details ---
@@ -137,6 +138,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $errorMsgs = array_map(fn($e) => "{$e['file']}: {$e['message']}", $res['errors']);
                 flash_set('error', "Upload failed: " . implode('; ', $errorMsgs));
             }
+
+            if ($isAjax) {
+                header('Content-Type: application/json');
+                echo json_encode([
+                    'ok'      => $successCount > 0,
+                    'saved'   => $successCount,
+                    'errors'  => array_values($res['errors']),
+                ]);
+                exit;
+            }
+
             redirect('admin/products/edit.php?id=' . $productId . '&tab=images');
         }
 
@@ -193,6 +205,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         }
     } catch (\Throwable $e) {
         flash_set('error', $e->getMessage());
+        if ($isAjax) {
+            http_response_code(422);
+            header('Content-Type: application/json');
+            echo json_encode(['ok' => false, 'error' => $e->getMessage()]);
+            exit;
+        }
         redirect('admin/products/edit.php?id=' . $productId . '&tab=' . urlencode($activeTab));
     }
 }
@@ -621,6 +639,18 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                             </div>
                         </div>
 
+                        <!-- Local previews before the files are uploaded. -->
+                        <div id="imagePreviewGrid" class="d-flex flex-wrap gap-2 mb-3" aria-live="polite"></div>
+
+                        <div id="uploadProgressWrap" class="mb-3 d-none" role="status" aria-live="polite">
+                            <div class="progress" style="height: 10px;">
+                                <div class="progress-bar progress-bar-striped progress-bar-animated"
+                                     id="uploadProgressBar" role="progressbar"
+                                     aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" style="width: 0%;"></div>
+                            </div>
+                            <div class="small text-muted mt-1" id="uploadProgressText">Preparing upload...</div>
+                        </div>
+
                         <button type="submit" class="btn btn-primary" id="btnUploadImages">
                             <i class="bi bi-cloud-arrow-up me-1"></i> Upload & Process Photos
                         </button>
@@ -1045,6 +1075,10 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                     <label for="replace_image_file" class="form-label fw-semibold">New Image File <span class="text-danger">*</span></label>
                     <input class="form-control" type="file" id="replace_image_file" name="image" accept="image/jpeg,image/png,image/webp" required>
                     <div class="form-text">Maximum <?= e($uploadLimitMb) ?>MB. The new file replaces the photo in place.</div>
+                    <div class="mt-2 d-none" id="replace_image_preview_wrap">
+                        <img id="replace_image_preview" src="" alt="Replacement image preview"
+                             style="max-height: 140px; max-width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+                    </div>
                 </div>
 
                 <div class="alert alert-info mt-3 mb-0" style="font-size: 13px;">
@@ -1160,22 +1194,151 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     });
 
-    // Client-side size hint (the server remains the source of truth).
+    // Client-side size/type hints and local previews (the server remains the source of truth).
     const maxUploadBytes = {$uploadMaxBytes};
-    ['imagesInput', 'replace_image_file'].forEach(function (id) {
-        const input = document.getElementById(id);
-        if (!input) return;
-        input.addEventListener('change', function () {
-            if (!input.files) return;
-            for (let i = 0; i < input.files.length; i++) {
-                if (input.files[i].size > maxUploadBytes) {
-                    alert('"' + input.files[i].name + '" exceeds the ' + (maxUploadBytes / 1048576).toFixed(1) + 'MB limit.');
-                    input.value = '';
+    const imagesInput = document.getElementById('imagesInput');
+    const previewGrid = document.getElementById('imagePreviewGrid');
+    const uploadForm = document.getElementById('imageUploadForm');
+    const progressWrap = document.getElementById('uploadProgressWrap');
+    const progressBar = document.getElementById('uploadProgressBar');
+    const progressText = document.getElementById('uploadProgressText');
+    let previewUrls = [];
+
+    function clearPreviews() {
+        previewUrls.forEach(function (url) { URL.revokeObjectURL(url); });
+        previewUrls = [];
+        if (previewGrid) previewGrid.innerHTML = '';
+    }
+
+    function showUploadMessage(message, isError) {
+        if (!progressText) return;
+        progressText.textContent = message;
+        progressText.classList.toggle('text-danger', !!isError);
+        progressText.classList.toggle('text-muted', !isError);
+    }
+
+    function validateFile(file) {
+        if (maxUploadBytes > 0 && file.size > maxUploadBytes) {
+            return '"' + file.name + '" exceeds the ' + (maxUploadBytes / 1048576).toFixed(1) + 'MB limit.';
+        }
+        if (file.type && !/^image\/(jpeg|png|webp)$/.test(file.type)) {
+            return '"' + file.name + '" is not a JPG, PNG, or WebP image.';
+        }
+        return null;
+    }
+
+    if (imagesInput) {
+        imagesInput.addEventListener('change', function () {
+            clearPreviews();
+            if (!imagesInput.files || imagesInput.files.length === 0) return;
+
+            for (let i = 0; i < imagesInput.files.length; i++) {
+                const file = imagesInput.files[i];
+                const error = validateFile(file);
+                if (error) {
+                    alert(error);
+                    imagesInput.value = '';
+                    clearPreviews();
                     return;
+                }
+
+                const url = URL.createObjectURL(file);
+                previewUrls.push(url);
+                if (previewGrid) {
+                    const item = document.createElement('div');
+                    item.className = 'border rounded p-1 bg-white';
+                    item.style.width = '92px';
+                    item.innerHTML = '<img alt="" style="width:100%;height:72px;object-fit:cover;border-radius:4px;">' +
+                        '<div class="small text-truncate mt-1" style="max-width:84px;"></div>';
+                    item.querySelector('img').src = url;
+                    item.querySelector('img').alt = file.name;
+                    item.querySelector('div').textContent = file.name;
+                    item.querySelector('div').title = file.name;
+                    previewGrid.appendChild(item);
                 }
             }
         });
-    });
+    }
+
+    if (uploadForm) {
+        uploadForm.addEventListener('submit', function (event) {
+            if (!imagesInput || !imagesInput.files || imagesInput.files.length === 0) {
+                return; // let native validation explain the missing file
+            }
+            event.preventDefault();
+
+            const submitBtn = document.getElementById('btnUploadImages');
+            if (submitBtn) submitBtn.disabled = true;
+            if (progressWrap) progressWrap.classList.remove('d-none');
+            if (progressBar) {
+                progressBar.style.width = '0%';
+                progressBar.setAttribute('aria-valuenow', '0');
+            }
+            showUploadMessage('Uploading and processing photos...', false);
+
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', uploadForm.action, true);
+            xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+
+            xhr.upload.addEventListener('progress', function (e) {
+                if (!e.lengthComputable) return;
+                const pct = Math.round((e.loaded / e.total) * 100);
+                if (progressBar) {
+                    progressBar.style.width = pct + '%';
+                    progressBar.setAttribute('aria-valuenow', String(pct));
+                }
+                showUploadMessage('Uploading... ' + pct + '%', false);
+            });
+
+            xhr.addEventListener('load', function () {
+                let payload = null;
+                try { payload = JSON.parse(xhr.responseText); } catch (e) { /* non-JSON response */ }
+
+                if (xhr.status >= 200 && xhr.status < 300 && payload && payload.ok) {
+                    showUploadMessage('Upload complete. Refreshing gallery...', false);
+                    window.location.reload();
+                    return;
+                }
+
+                const message = (payload && (payload.error || (payload.errors && payload.errors.length)))
+                    ? (payload.error || payload.errors.map(function (e) { return (e.file ? e.file + ': ' : '') + e.message; }).join('; '))
+                    : 'Upload failed. Please check the file type and size and try again.';
+                showUploadMessage(message, true);
+                if (submitBtn) submitBtn.disabled = false;
+            });
+
+            xhr.addEventListener('error', function () {
+                showUploadMessage('Network error while uploading. Please try again.', true);
+                if (submitBtn) submitBtn.disabled = false;
+            });
+
+            xhr.send(new FormData(uploadForm));
+        });
+    }
+
+    // Preview a replacement image inside its modal.
+    const replaceInput = document.getElementById('replace_image_file');
+    if (replaceInput) {
+        replaceInput.addEventListener('change', function () {
+            const wrap = document.getElementById('replace_image_preview_wrap');
+            const preview = document.getElementById('replace_image_preview');
+            if (!replaceInput.files || replaceInput.files.length === 0) {
+                if (wrap) wrap.classList.add('d-none');
+                return;
+            }
+            const error = validateFile(replaceInput.files[0]);
+            if (error) {
+                alert(error);
+                replaceInput.value = '';
+                if (wrap) wrap.classList.add('d-none');
+                return;
+            }
+            if (preview && wrap) {
+                preview.src = URL.createObjectURL(replaceInput.files[0]);
+                wrap.classList.remove('d-none');
+            }
+        });
+    }
 
     // Image gallery: drag-and-drop plus accessible arrow reordering.
     const gallery = document.getElementById('imageGalleryGrid');

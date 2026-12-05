@@ -25,7 +25,8 @@ return [
     ],
 
     'uploads' => [
-        'products_path' => dirname(__DIR__, 2) . '/public/uploads_test/products',
+        'products_path'   => dirname(__DIR__, 2) . '/public/uploads_test/products',
+        'categories_path' => dirname(__DIR__, 2) . '/public/uploads_test/categories',
     ],
 
     'rate_limits' => [

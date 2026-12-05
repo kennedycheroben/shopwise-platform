@@ -8,6 +8,8 @@ use App\Services\AdminAuthService;
 
 Permissions::require('categories.manage');
 $currentUser = AdminAuthService::user();
+$uploadMaxBytes = (int)($appConfig['uploads']['max_file_size'] ?? 5242880);
+$uploadLimitMb = rtrim(rtrim(number_format($uploadMaxBytes / 1048576, 1, '.', ''), '0'), '.');
 
 // Process POST actions
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -29,7 +31,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'sort_order'  => $_POST['sort_order'] ?? 0,
                 'is_active'   => $_POST['is_active'] ?? null,
             ];
-            CategoryService::create($payload, $actorId, $ip);
+            $newId = CategoryService::create($payload, $actorId, $ip);
+            if (!empty($_FILES['image']) && is_int($_FILES['image']['error'] ?? null) && $_FILES['image']['error'] !== UPLOAD_ERR_NO_FILE) {
+                try {
+                    CategoryService::uploadImage($newId, $_FILES['image'], $actorId, $ip);
+                } catch (\Throwable $e) {
+                    // Keep creation atomic from the operator's point of view: if the
+                    // image cannot be stored, remove the just-created empty category.
+                    try {
+                        CategoryService::delete($newId, $actorId, $ip);
+                    } catch (\Throwable $cleanupError) {
+                        // Best effort; surface the original upload error below.
+                    }
+                    throw $e;
+                }
+            }
             flash_set('success', 'Category created successfully.');
         } elseif ($action === 'update') {
             $catId = (int)($_POST['id'] ?? 0);
@@ -41,7 +57,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 'is_active'   => $_POST['is_active'] ?? null,
             ];
             CategoryService::update($catId, $payload, $actorId, $ip);
+
+            if (!empty($_POST['remove_image'])) {
+                CategoryService::removeImage($catId, $actorId, $ip);
+            } elseif (!empty($_FILES['image']) && is_int($_FILES['image']['error'] ?? null) && $_FILES['image']['error'] !== UPLOAD_ERR_NO_FILE) {
+                CategoryService::uploadImage($catId, $_FILES['image'], $actorId, $ip);
+            }
             flash_set('success', 'Category updated successfully.');
+        } elseif ($action === 'remove_image') {
+            $catId = (int)($_POST['id'] ?? 0);
+            CategoryService::removeImage($catId, $actorId, $ip);
+            flash_set('success', 'Category image removed.');
         } elseif ($action === 'delete') {
             // Delete requires categories.delete permission (Admin only)
             Permissions::require('categories.delete');
@@ -126,6 +152,7 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                         <thead class="table-light">
                             <tr>
                                 <th style="width: 50px;">Order</th>
+                                <th style="width: 64px;">Image</th>
                                 <th>Category Name</th>
                                 <th>URL Slug</th>
                                 <th>Parent</th>
@@ -139,6 +166,15 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                                 <tr>
                                     <td>
                                         <span class="badge bg-secondary-subtle text-secondary-emphasis"><?= (int)$cat['sort_order'] ?></span>
+                                    </td>
+                                    <td>
+                                        <div style="width: 44px; height: 44px; border-radius: var(--radius-sm); overflow: hidden; background: var(--background-color); display: flex; align-items: center; justify-content: center; border: 1px solid var(--border-color);">
+                                            <?php if (!empty($cat['image'])): ?>
+                                                <img src="<?= e(product_image_url($cat['image'])) ?>" alt="<?= e($cat['name']) ?>" style="width: 100%; height: 100%; object-fit: cover;">
+                                            <?php else: ?>
+                                                <i class="bi bi-image text-muted"></i>
+                                            <?php endif; ?>
+                                        </div>
                                     </td>
                                     <td>
                                         <div class="fw-semibold text-dark">
@@ -186,6 +222,8 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                                                     data-description="<?= e($cat['description'] ?? '') ?>"
                                                     data-sort-order="<?= (int)$cat['sort_order'] ?>"
                                                     data-is-active="<?= (int)$cat['is_active'] ?>"
+                                                    data-image="<?= e($cat['image'] ?? '') ?>"
+                                                    data-image-url="<?= e(!empty($cat['image']) ? product_image_url($cat['image']) : '') ?>"
                                                     title="Edit Category">
                                                 <i class="bi bi-pencil"></i>
                                             </button>
@@ -215,7 +253,7 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
 <!-- Create Category Modal -->
 <div class="modal fade" id="createCategoryModal" tabindex="-1" aria-labelledby="createCategoryModalLabel" aria-hidden="true">
     <div class="modal-dialog">
-        <form action="<?= e(url('admin/categories/')) ?>" method="POST" class="modal-content">
+        <form action="<?= e(url('admin/categories/')) ?>" method="POST" enctype="multipart/form-data" class="modal-content">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="create">
             <div class="modal-header">
@@ -251,6 +289,14 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                     <label for="create_description" class="form-label">Description</label>
                     <textarea class="form-control" id="create_description" name="description" rows="3" placeholder="Brief summary of items in this category"></textarea>
                 </div>
+                <div class="mb-3">
+                    <label for="create_image" class="form-label">Category Image</label>
+                    <input class="form-control" type="file" id="create_image" name="image" accept="image/jpeg,image/png,image/webp" data-max-bytes="<?= (int)$uploadMaxBytes ?>" data-preview="create_image_preview">
+                    <div class="form-text">Optional. JPG, PNG, or WebP up to <?= e($uploadLimitMb) ?>MB.</div>
+                    <div class="mt-2 d-none" id="create_image_preview_wrap">
+                        <img id="create_image_preview" src="" alt="Category image preview" style="max-height: 120px; max-width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+                    </div>
+                </div>
                 <div class="row">
                     <div class="col-md-6 mb-3">
                         <label for="create_sort_order" class="form-label">Sort Order</label>
@@ -276,7 +322,7 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
 <!-- Edit Category Modal -->
 <div class="modal fade" id="editCategoryModal" tabindex="-1" aria-labelledby="editCategoryModalLabel" aria-hidden="true">
     <div class="modal-dialog">
-        <form action="<?= e(url('admin/categories/')) ?>" method="POST" class="modal-content">
+        <form action="<?= e(url('admin/categories/')) ?>" method="POST" enctype="multipart/form-data" class="modal-content">
             <?= csrf_field() ?>
             <input type="hidden" name="action" value="update">
             <input type="hidden" name="id" id="edit_id">
@@ -312,6 +358,22 @@ require dirname(__DIR__, 3) . '/app/views/admin/layout.php';
                 <div class="mb-3">
                     <label for="edit_description" class="form-label">Description</label>
                     <textarea class="form-control" id="edit_description" name="description" rows="3"></textarea>
+                </div>
+                <div class="mb-3">
+                    <label for="edit_image" class="form-label">Category Image</label>
+                    <div class="d-flex align-items-center gap-2 mb-2">
+                        <img id="edit_image_current" src="" alt="Current category image" class="d-none" style="height: 56px; width: 56px; object-fit: cover; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+                        <span id="edit_image_empty" class="text-muted small">No image uploaded.</span>
+                    </div>
+                    <input class="form-control" type="file" id="edit_image" name="image" accept="image/jpeg,image/png,image/webp" data-max-bytes="<?= (int)$uploadMaxBytes ?>" data-preview="edit_image_preview">
+                    <div class="form-text">Upload a new image to replace the current one. JPG, PNG, or WebP up to <?= e($uploadLimitMb) ?>MB.</div>
+                    <div class="mt-2 d-none" id="edit_image_preview_wrap">
+                        <img id="edit_image_preview" src="" alt="New category image preview" style="max-height: 120px; max-width: 100%; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+                    </div>
+                    <div class="form-check mt-2 d-none" id="edit_remove_image_wrap">
+                        <input class="form-check-input" type="checkbox" id="edit_remove_image" name="remove_image" value="1">
+                        <label class="form-check-label small text-danger" for="edit_remove_image">Remove the current category image</label>
+                    </div>
                 </div>
                 <div class="row">
                     <div class="col-md-6 mb-3">
@@ -389,6 +451,7 @@ document.addEventListener('DOMContentLoaded', function () {
             const desc = this.getAttribute('data-description');
             const sort = this.getAttribute('data-sort-order');
             const active = this.getAttribute('data-is-active') === '1';
+            const imageUrl = this.getAttribute('data-image-url') || '';
 
             document.getElementById('edit_id').value = id;
             document.getElementById('edit_name').value = name;
@@ -400,6 +463,29 @@ document.addEventListener('DOMContentLoaded', function () {
             document.getElementById('edit_description').value = desc;
             document.getElementById('edit_sort_order').value = sort;
             document.getElementById('edit_is_active').checked = active;
+
+            // Reset the image controls for this category.
+            const editImageInput = document.getElementById('edit_image');
+            if (editImageInput) editImageInput.value = '';
+            const previewWrap = document.getElementById('edit_image_preview_wrap');
+            if (previewWrap) previewWrap.classList.add('d-none');
+            const removeWrap = document.getElementById('edit_remove_image_wrap');
+            const removeCheckbox = document.getElementById('edit_remove_image');
+            if (removeCheckbox) removeCheckbox.checked = false;
+            if (removeWrap) removeWrap.classList.toggle('d-none', !imageUrl);
+            const currentImg = document.getElementById('edit_image_current');
+            const emptyLabel = document.getElementById('edit_image_empty');
+            if (currentImg && emptyLabel) {
+                if (imageUrl) {
+                    currentImg.src = imageUrl;
+                    currentImg.classList.remove('d-none');
+                    emptyLabel.classList.add('d-none');
+                } else {
+                    currentImg.removeAttribute('src');
+                    currentImg.classList.add('d-none');
+                    emptyLabel.classList.remove('d-none');
+                }
+            }
 
             // Prevent selecting itself as parent
             document.querySelectorAll('#edit_parent_id option').forEach(opt => {
@@ -419,6 +505,40 @@ document.addEventListener('DOMContentLoaded', function () {
             document.getElementById('delete_id').value = id;
             document.getElementById('delete_name').textContent = name;
             deleteModal.show();
+        });
+    });
+
+    // Image selection: validate size and show a local preview before upload.
+    document.querySelectorAll('input[type="file"][data-preview]').forEach(function (input) {
+        input.addEventListener('change', function () {
+            const previewId = input.getAttribute('data-preview');
+            const preview = document.getElementById(previewId);
+            const wrap = preview ? preview.closest('[id$="_preview_wrap"]') : null;
+            const maxBytes = parseInt(input.getAttribute('data-max-bytes') || '0', 10);
+
+            if (!input.files || input.files.length === 0) {
+                if (wrap) wrap.classList.add('d-none');
+                return;
+            }
+
+            const file = input.files[0];
+            if (maxBytes > 0 && file.size > maxBytes) {
+                alert('"' + file.name + '" exceeds the ' + (maxBytes / 1048576).toFixed(1) + 'MB limit.');
+                input.value = '';
+                if (wrap) wrap.classList.add('d-none');
+                return;
+            }
+            if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
+                alert('Please select a JPG, PNG, or WebP image.');
+                input.value = '';
+                if (wrap) wrap.classList.add('d-none');
+                return;
+            }
+
+            if (preview && wrap) {
+                preview.src = URL.createObjectURL(file);
+                wrap.classList.remove('d-none');
+            }
         });
     });
 });

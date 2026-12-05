@@ -1,4 +1,4 @@
-<?php
+ <?php
 /** Minimal PSR-4 loader for the vendored PHPMailer library. */
 spl_autoload_register(static function (string $class): void {
     $prefix = 'PHPMailer\\PHPMailer\\';

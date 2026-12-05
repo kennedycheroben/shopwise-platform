@@ -84,9 +84,13 @@ return [
 
     'uploads' => [
         'max_file_size'      => (int)\App\Config\Env::get('UPLOAD_MAX_FILE_SIZE_MB', 5) * 1024 * 1024, // 5 MB default
+        'max_dimension'      => (int)\App\Config\Env::get('UPLOAD_MAX_DIMENSION', 6000), // max width/height in px
+        'max_width'          => (int)\App\Config\Env::get('UPLOAD_MAX_WIDTH', 1200), // stored image width
+        'thumb_width'        => (int)\App\Config\Env::get('UPLOAD_THUMB_WIDTH', 400),
         'allowed_extensions' => ['jpg', 'jpeg', 'png', 'webp'],
         'allowed_mimes'      => ['image/jpeg', 'image/png', 'image/webp'],
         'products_path'      => dirname(__DIR__, 2) . '/public/uploads/products',
+        'categories_path'    => dirname(__DIR__, 2) . '/public/uploads/categories',
     ],
 
     'rate_limits' => [

@@ -107,6 +107,23 @@ if (!empty($filters['in_stock'])) {
 
 <main class="main py-4">
 
+    <?php if (!empty($currentCategory['image'])): ?>
+        <div class="container mb-4">
+            <div class="position-relative rounded overflow-hidden" style="height: 180px; background: #f3f4f6;">
+                <img src="<?= e(product_image_url($currentCategory['image'])) ?>"
+                     alt="<?= e($currentCategory['name']) ?>"
+                     style="width: 100%; height: 100%; object-fit: cover;">
+                <div class="position-absolute bottom-0 start-0 w-100 p-3"
+                     style="background: linear-gradient(transparent, rgba(0,0,0,.65));">
+                    <h1 class="text-white h4 mb-0"><?= e($currentCategory['name']) ?></h1>
+                    <?php if (!empty($currentCategory['description'])): ?>
+                        <p class="text-white-50 small mb-0"><?= e($currentCategory['description']) ?></p>
+                    <?php endif; ?>
+                </div>
+            </div>
+        </div>
+    <?php endif; ?>
+
     <div class="container">
         <div class="row">
 

@@ -12,10 +12,12 @@ class ImageUploadService
     private string $baseUploadDir;
     private int $maxBytes;
     private int $maxDimension;
+    private int $maxWidth;
+    private int $thumbWidth;
     private array $allowedExtensions = ['jpg', 'jpeg', 'png', 'webp'];
     private array $allowedMimes = ['image/jpeg', 'image/png', 'image/webp'];
 
-    public function __construct(?string $baseUploadDir = null, ?int $maxBytes = null, int $maxDimension = 6000)
+    public function __construct(?string $baseUploadDir = null, ?int $maxBytes = null, ?int $maxDimension = null, ?int $maxWidth = null, ?int $thumbWidth = null)
     {
         $config = require dirname(__DIR__, 2) . '/config/config.php';
         if ($baseUploadDir === null) {
@@ -27,7 +29,14 @@ class ImageUploadService
         }
         $this->baseUploadDir = $baseUploadDir;
         $this->maxBytes = $maxBytes;
-        $this->maxDimension = $maxDimension;
+        $this->maxDimension = $maxDimension ?? (int)($config['uploads']['max_dimension'] ?? 6000);
+        $this->maxWidth = $maxWidth ?? (int)($config['uploads']['max_width'] ?? 1200);
+        $this->thumbWidth = $thumbWidth ?? (int)($config['uploads']['thumb_width'] ?? 400);
+
+        // Defensive bounds: a misconfigured value must never disable validation.
+        $this->maxDimension = max(100, $this->maxDimension);
+        $this->maxWidth = max(50, $this->maxWidth);
+        $this->thumbWidth = max(50, $this->thumbWidth);
     }
 
     /**
@@ -136,8 +145,10 @@ class ImageUploadService
      * @param array $files Normalized array of file arrays, or $_FILES['images'] structure
      * @return array [ 'success' => array, 'errors' => array ]
      */
-    public function uploadMultiple(array $files, int $maxWidth = 1200, int $thumbWidth = 400): array
+    public function uploadMultiple(array $files, ?int $maxWidth = null, ?int $thumbWidth = null): array
     {
+        $maxWidth = $maxWidth ?? $this->maxWidth;
+        $thumbWidth = $thumbWidth ?? $this->thumbWidth;
         $normalized = $this->normalizeFilesArray($files);
         $results = [
             'success' => [],
@@ -202,8 +213,11 @@ class ImageUploadService
      * @param int $thumbWidth Width for thumbnail (default 400)
      * @return array [ 'filename' => string, 'path' => string, 'thumb_path' => string ]
      */
-    public function upload(array $file, int $maxWidth = 1200, int $thumbWidth = 400): array
+    public function upload(array $file, ?int $maxWidth = null, ?int $thumbWidth = null): array
     {
+        $maxWidth = $maxWidth ?? $this->maxWidth;
+        $thumbWidth = $thumbWidth ?? $this->thumbWidth;
+
         if (!isset($file['error']) || is_array($file['error'])) {
             throw new RuntimeException("Invalid file upload parameters.");
         }
