@@ -21,7 +21,8 @@ class ImageUploadService
     {
         $config = require dirname(__DIR__, 2) . '/config/config.php';
         if ($baseUploadDir === null) {
-            $baseUploadDir = $config['uploads']['products_path'] ?? (dirname(__DIR__, 3) . '/public/uploads/products');
+            $defaultPublicDir = function_exists('public_dir') ? public_dir() : (dirname(__DIR__, 3) . '/public');
+            $baseUploadDir = $config['uploads']['products_path'] ?? ($defaultPublicDir . '/uploads/products');
         }
         if ($maxBytes === null) {
             // Honour the configurable limit (UPLOAD_MAX_FILE_SIZE_MB) instead of a hardcoded value.
@@ -72,7 +73,7 @@ class ImageUploadService
             return;
         }
 
-        $publicDir = str_replace('\\', '/', dirname(__DIR__, 3) . '/public');
+        $publicDir = function_exists('public_dir') ? public_dir() : str_replace('\\', '/', dirname(__DIR__, 3) . '/public');
         $mainPath = $publicDir . '/' . $relativePath;
 
         // Defence in depth: the resolved path must remain inside public/.
@@ -99,8 +100,8 @@ class ImageUploadService
         $year = date('Y');
         $month = date('m');
         
-        $publicDir = dirname(__DIR__, 3) . '/public';
-        $normalizedBase = rtrim($this->baseUploadDir, '/');
+        $publicDir = function_exists('public_dir') ? public_dir() : str_replace('\\', '/', dirname(__DIR__, 3) . '/public');
+        $normalizedBase = rtrim(str_replace('\\', '/', $this->baseUploadDir), '/');
         if (str_starts_with($normalizedBase, $publicDir)) {
             $relativeBase = ltrim(substr($normalizedBase, strlen($publicDir)), '/');
         } else {

@@ -89,8 +89,8 @@ return [
         'thumb_width'        => (int)\App\Config\Env::get('UPLOAD_THUMB_WIDTH', 400),
         'allowed_extensions' => ['jpg', 'jpeg', 'png', 'webp'],
         'allowed_mimes'      => ['image/jpeg', 'image/png', 'image/webp'],
-        'products_path'      => dirname(__DIR__, 2) . '/public/uploads/products',
-        'categories_path'    => dirname(__DIR__, 2) . '/public/uploads/categories',
+        'products_path'      => (string)\App\Config\Env::get('UPLOAD_PRODUCTS_PATH', '') ?: ((function_exists('public_dir') ? public_dir() : dirname(__DIR__, 2) . '/public') . '/uploads/products'),
+        'categories_path'    => (string)\App\Config\Env::get('UPLOAD_CATEGORIES_PATH', '') ?: ((function_exists('public_dir') ? public_dir() : dirname(__DIR__, 2) . '/public') . '/uploads/categories'),
     ],
 
     'rate_limits' => [

@@ -71,6 +71,27 @@ function admin_url(string $path = ''): string
 }
 
 /**
+ * Resolve the active public web root directory.
+ * Supports both `<project>/public` and cPanel deployments where `public/*`
+ * is placed directly inside a separate DocumentRoot (e.g. `public_html`).
+ */
+function public_dir(): string
+{
+    if (defined('PUBLIC_PATH') && is_dir((string)PUBLIC_PATH)) {
+        return rtrim(str_replace('\\', '/', (string)PUBLIC_PATH), '/');
+    }
+
+    if (php_sapi_name() !== 'cli' && !empty($_SERVER['DOCUMENT_ROOT'])) {
+        $docRoot = rtrim(str_replace('\\', '/', $_SERVER['DOCUMENT_ROOT']), '/');
+        if ($docRoot !== '' && is_file($docRoot . '/index.php') && is_dir($docRoot . '/assets') && is_dir($docRoot . '/uploads')) {
+            return $docRoot;
+        }
+    }
+
+    return str_replace('\\', '/', dirname(__DIR__, 3) . '/public');
+}
+
+/**
  * Generate URL for product images (supports both seeded assets and user uploads)
  *
  * @param string|null $path
@@ -90,7 +111,7 @@ function product_image_url(?string $path, string $default = 'assets/img/product/
         return asset($default);
     }
 
-    $publicDir = dirname(__DIR__, 3) . '/public';
+    $publicDir = public_dir();
     $absolute = realpath($publicDir . '/' . $cleanPath);
     $publicReal = realpath($publicDir);
     if ($absolute === false || $publicReal === false) {

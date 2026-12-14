@@ -376,8 +376,9 @@ class CategoryService
         }
 
         $config = require dirname(__DIR__, 2) . '/config/config.php';
+        $defaultPublicDir = function_exists('public_dir') ? public_dir() : (dirname(__DIR__, 3) . '/public');
         $baseDir = $config['uploads']['categories_path']
-            ?? (dirname(__DIR__, 3) . '/public/uploads/categories');
+            ?? ($defaultPublicDir . '/uploads/categories');
 
         $uploader = new ImageUploadService($baseDir);
         $uploaded = $uploader->upload($file);
