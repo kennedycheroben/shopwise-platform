@@ -1277,7 +1277,8 @@ document.addEventListener('DOMContentLoaded', function () {
             showUploadMessage('Uploading and processing photos...', false);
 
             const xhr = new XMLHttpRequest();
-            xhr.open('POST', uploadForm.action, true);
+            const uploadAction = uploadForm.getAttribute('action') || window.location.href;
+            xhr.open('POST', uploadAction, true);
             xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
 
             xhr.upload.addEventListener('progress', function (e) {
