@@ -54,7 +54,7 @@ if ($isDebug) {
     error_reporting(E_ALL);
     ini_set('display_errors', '1');
 } else {
-    error_reporting(E_ALL & ~E_DEPRECATED & ~E_STRICT);
+    error_reporting(E_ALL & ~E_DEPRECATED);
     ini_set('display_errors', '0');
 }
 ini_set('log_errors', '1');
@@ -62,34 +62,16 @@ if ($logAvailable) {
     ini_set('error_log', $logFile);
 }
 
-set_error_handler(function (int $errno, string $errstr, string $errfile, int $errline) use ($logAvailable, $logFile): bool {
-    if (!(error_reporting() & $errno)) {
-        return false;
-    }
+$writeAppLog = static function (string $message) use ($logAvailable, $logFile): void {
     $timestamp = date('Y-m-d H:i:s T');
-    $logMsg = "[{$timestamp}] PHP Error [{$errno}]: {$errstr} in {$errfile}:{$errline}\n";
+    $logMsg = "[{$timestamp}] {$message}\n";
     if ($logAvailable && @file_put_contents($logFile, $logMsg, FILE_APPEND | LOCK_EX) !== false) {
-        // successfully logged to file
-    } else {
-        error_log($logMsg);
+        return;
     }
-    return false;
-});
+    error_log($logMsg);
+};
 
-set_exception_handler(function (Throwable $e) use ($environment, $logAvailable, $logFile): void {
-    $timestamp = date('Y-m-d H:i:s T');
-    $logMsg = "[{$timestamp}] Uncaught Exception: {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}\nStack Trace:\n{$e->getTraceAsString()}\n";
-    if ($logAvailable && @file_put_contents($logFile, $logMsg, FILE_APPEND | LOCK_EX) !== false) {
-        // successfully logged to file
-    } else {
-        error_log($logMsg);
-    }
-
-    if (php_sapi_name() === 'cli') {
-        fwrite(STDERR, "Error: " . $e->getMessage() . " (" . $e->getFile() . ":" . $e->getLine() . ")\n");
-        exit(1);
-    }
-
+$renderErrorPage = static function (string $message, string $file, int $line, string $trace = '') use ($environment): void {
     if (!headers_sent()) {
         http_response_code(500);
     }
@@ -98,9 +80,11 @@ set_exception_handler(function (Throwable $e) use ($environment, $logAvailable, 
         echo "<!DOCTYPE html><html><head><title>Application Exception</title>";
         echo "<style>body{font-family:sans-serif;padding:30px;background:#fef2f2;color:#991b1b}pre{background:#fff;padding:15px;border-radius:6px;overflow:auto;border:1px solid #fecaca}</style></head><body>";
         echo "<h2>Application Exception (Local Debug Mode)</h2>";
-        echo "<p><strong>Message:</strong> " . htmlspecialchars($e->getMessage(), ENT_QUOTES, 'UTF-8') . "</p>";
-        echo "<p><strong>Location:</strong> " . htmlspecialchars($e->getFile(), ENT_QUOTES, 'UTF-8') . " : Line " . $e->getLine() . "</p>";
-        echo "<h3>Stack Trace:</h3><pre>" . htmlspecialchars($e->getTraceAsString(), ENT_QUOTES, 'UTF-8') . "</pre>";
+        echo "<p><strong>Message:</strong> " . htmlspecialchars($message, ENT_QUOTES, 'UTF-8') . "</p>";
+        echo "<p><strong>Location:</strong> " . htmlspecialchars($file, ENT_QUOTES, 'UTF-8') . " : Line " . $line . "</p>";
+        if ($trace !== '') {
+            echo "<h3>Stack Trace:</h3><pre>" . htmlspecialchars($trace, ENT_QUOTES, 'UTF-8') . "</pre>";
+        }
         echo "</body></html>";
     } else {
         echo "<!DOCTYPE html><html lang='en'><head><meta charset='UTF-8'><title>Service Temporarily Unavailable</title>";
@@ -110,29 +94,71 @@ set_exception_handler(function (Throwable $e) use ($environment, $logAvailable, 
         echo "<a href='/' style='color:#2563eb;text-decoration:none;font-weight:bold;'>Return to Store</a>";
         echo "</body></html>";
     }
+};
+
+set_error_handler(static function (int $errno, string $errstr, string $errfile, int $errline) use ($writeAppLog): bool {
+    if (!(error_reporting() & $errno)) {
+        return false;
+    }
+    $writeAppLog("PHP Error [{$errno}]: {$errstr} in {$errfile}:{$errline}");
+    return false;
+});
+
+set_exception_handler(static function (Throwable $e) use ($writeAppLog, $renderErrorPage): void {
+    $writeAppLog("Uncaught Exception: {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}\nStack Trace:\n{$e->getTraceAsString()}");
+
+    if (php_sapi_name() === 'cli') {
+        fwrite(STDERR, "Error: " . $e->getMessage() . " (" . $e->getFile() . ":" . $e->getLine() . ")\n");
+        exit(1);
+    }
+
+    $renderErrorPage($e->getMessage(), $e->getFile(), $e->getLine(), $e->getTraceAsString());
     exit(1);
+});
+
+register_shutdown_function(static function () use ($writeAppLog, $renderErrorPage): void {
+    $error = error_get_last();
+    if ($error === null) {
+        return;
+    }
+    $fatalTypes = E_ERROR | E_PARSE | E_CORE_ERROR | E_COMPILE_ERROR | E_USER_ERROR;
+    if (($error['type'] & $fatalTypes) === 0) {
+        return;
+    }
+
+    $writeAppLog("Fatal Error [{$error['type']}]: {$error['message']} in {$error['file']}:{$error['line']}");
+
+    if (php_sapi_name() === 'cli' || headers_sent()) {
+        return;
+    }
+
+    $renderErrorPage($error['message'], $error['file'], (int)$error['line']);
 });
 
 // 6. Secure Session Initialization
 if (session_status() === PHP_SESSION_NONE && php_sapi_name() !== 'cli') {
-    ini_set('session.use_strict_mode', '1');
-    ini_set('session.use_cookies', '1');
-    ini_set('session.use_only_cookies', '1');
+    if (headers_sent($sentFile, $sentLine)) {
+        $writeAppLog("Headers already sent at {$sentFile}:{$sentLine} before session initialization.");
+    } else {
+        ini_set('session.use_strict_mode', '1');
+        ini_set('session.use_cookies', '1');
+        ini_set('session.use_only_cookies', '1');
 
-    $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
-               (!empty($_SERVER['SERVER_PORT']) && $_SERVER['SERVER_PORT'] == 443) ||
-               (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower($_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https');
+        $isHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ||
+                   (!empty($_SERVER['SERVER_PORT']) && $_SERVER['SERVER_PORT'] == 443) ||
+                   (!empty($_SERVER['HTTP_X_FORWARDED_PROTO']) && strtolower($_SERVER['HTTP_X_FORWARDED_PROTO']) === 'https');
 
-    session_set_cookie_params([
-        'lifetime' => 0,
-        'path'     => '/',
-        'domain'   => '',
-        'secure'   => $isHttps,
-        'httponly' => true,
-        'samesite' => 'Lax',
-    ]);
+        session_set_cookie_params([
+            'lifetime' => 0,
+            'path'     => '/',
+            'domain'   => '',
+            'secure'   => $isHttps,
+            'httponly' => true,
+            'samesite' => 'Lax',
+        ]);
 
-    session_start();
+        session_start();
+    }
 }
 
 // 7. Search Engine Indexing Protection for Non-Production Environments
